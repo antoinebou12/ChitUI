@@ -6,7 +6,9 @@ from flask_login import login_user, logout_user, login_required, current_user
 from loguru import logger
 import uuid
 from datetime import datetime
+from pathlib import Path
 from app.models import db, User
+from app.studio.api import access_keys
 
 # Create blueprint
 auth_bp = Blueprint('auth', __name__)
@@ -185,4 +187,25 @@ def account():
             flash("Password updated successfully.", "success")
             return redirect(url_for('routes.index'))
 
-    return render_template('account.html', user=current_user)
+    return _account_page()
+
+
+def _account_page(key=None):
+    return render_template(
+        'account.html', user=current_user, key=key, address=request.host_url.rstrip('/'),
+        key_made=access_keys().created(current_user.id),
+        mcp_server=(Path(__file__).resolve().parent.parent / 'chitui_mcp.py').as_posix())
+
+
+@auth_bp.route('/account/key', methods=['POST'])
+@login_required
+def access_key():
+    """Make or remove the key that lets an assistant use ChitUI for this user."""
+    if request.form.get('action') == 'remove':
+        access_keys().remove(current_user.id)
+        logger.info(f"User '{current_user.username}' removed their access key")
+        flash("Access key removed. Assistants that used it are signed out.", "success")
+        return redirect(url_for('auth.account'))
+    logger.info(f"User '{current_user.username}' made an access key")
+    # Shown in this reply only, so it never ends up in an address or in the browser history.
+    return _account_page(access_keys().create(current_user.id)), {"Cache-Control": "no-store"}

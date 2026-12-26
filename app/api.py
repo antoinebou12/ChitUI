@@ -7,15 +7,18 @@ import uuid
 from datetime import datetime
 from typing import Dict, Any
 
-import requests
-from flask import Blueprint, current_app, request, jsonify, abort, Response
+import gevent
+from flask import Blueprint, current_app, request, jsonify, abort, redirect, url_for, Response
 from flask_login import current_user, login_required
 from loguru import logger
 from marshmallow import Schema, fields, ValidationError
 
 from app import printers, sched, upload_progress
+from app.camera import CameraError, open_camera
 from app.models import JobStatus, PrintJob, db
+from app.studio.api import previews_of
 from app.printer_manager import (
+    answer_to, get_printer_history,
     add_printer_manually,
     debug_printer_connection,
     delete_file,
@@ -518,7 +521,9 @@ def add_printer():
     except ValidationError as err:
         return make_error("INVALID_INPUT", err.messages, 400)
 
-    printer = add_printer_manually(**payload)
+    payload["ip"] = str(payload["ip"])  # the schema returns an IPv4Address
+    # Asking the address who it is can take seconds; keep serving other requests meanwhile.
+    printer = gevent.get_hub().threadpool.apply(add_printer_manually, kwds=payload)
     if not printer:
         return make_error("ADD_FAILED", f"Cannot reach printer at {payload['ip']}", 500)
 
@@ -533,9 +538,27 @@ def api_get_printer_files(printer_id):
         return make_error("NOT_FOUND", "Printer not found", 404)
 
     path = request.args.get('path', '/local')
-    get_printer_files(printer_id, path)
-    files = printers[printer_id].get("files", {}).get(path, [])
-    return make_success(files)
+    asked = time.time()
+    if get_printer_files(printer_id, path):
+        answer_to(printer_id, "FILE_LIST", asked)
+    # With what ChitUI knows about the files it sent: layers, print time and resin.
+    known = previews_of(printer_id).all()
+    return make_success([
+        {**f, "facts": known.get((f.get("name") or f.get("FileName") or "").split("/")[-1])}
+        for f in list(printers[printer_id].get("files", {}).get(path, []))])
+
+
+@api_bp.route('/printer/<printer_id>/history')
+@login_required
+def api_get_printer_history(printer_id):
+    """The latest prints, newest first."""
+    if printer_id not in printers:
+        return make_error("NOT_FOUND", "Printer not found", 404)
+    asked = time.time()
+    # The printer first names its past prints, then describes them.
+    if get_printer_history(printer_id) and answer_to(printer_id, "TASK_HISTORY", asked):
+        answer_to(printer_id, "TASK_DETAILS", asked)
+    return make_success(printers[printer_id].get("history") or [])
 
 
 @api_bp.route('/printer/<printer_id>/print', methods=['POST'])
@@ -594,13 +617,11 @@ def api_stop_print(printer_id):
 def api_set_camera(printer_id):
     if printer_id not in printers:
         return make_error("NOT_FOUND", "Printer not found", 404)
-    try:
-        payload = DiagnoseSchema().load(request.get_json(force=True))
-    except ValidationError as err:
-        return make_error("INVALID_INPUT", err.messages, 400)
+    enable = (request.get_json(silent=True) or {}).get("enable")
+    if not isinstance(enable, bool):
+        return make_error("INVALID_INPUT", "enable must be true or false", 400)
 
-    ok = set_camera_status(printer_id, payload["ip"])
-    if not ok:
+    if not set_camera_status(printer_id, enable):
         return make_error("CAMERA_FAILED", "Failed to update camera", 500)
     return make_success()
 
@@ -641,34 +662,26 @@ def api_diagnostics():
     except ValidationError as err:
         return make_error("INVALID_INPUT", err.messages, 400)
 
-    results = debug_printer_connection(payload["ip"])
+    results = gevent.get_hub().threadpool.apply(debug_printer_connection, (str(payload["ip"]),))
     return make_success(results)
 
 
 @api_bp.route("/camera/<printer_id>/frame")
 @login_required
 def api_camera_frame(printer_id):
-    p = printers.get(printer_id)
-    if not p or "camera_config" not in p:
+    """One picture from the camera."""
+    if printer_id not in printers:
         abort(404)
-    url = p["camera_config"]["snapshot"].format(ip=p["ip"])
-    r = requests.get(url, stream=True, timeout=5)
-    return Response(r.iter_content(4096), mimetype="image/jpeg")
+    try:
+        return Response(open_camera(printer_id).picture, mimetype="image/jpeg")
+    except CameraError as exc:
+        return make_error("CAMERA", str(exc), 409)
 
 
 @api_bp.route("/camera/<printer_id>/stream")
 @login_required
 def api_camera_stream(printer_id):
-    p = printers.get(printer_id)
-    if not p or "camera_config" not in p:
-        abort(404)
-    url = p["camera_config"]["mjpeg"].format(ip=p["ip"])
-
-    def gen():
-        with requests.get(url, stream=True, timeout=5) as r:
-            for chunk in r.iter_content(1024):
-                yield chunk
-    return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=frame")
+    return redirect(url_for("routes.camera_stream", printer_id=printer_id))
 
 
 @api_bp.route("/uploads")
@@ -690,7 +703,7 @@ def api_create_job():
             id=str(uuid.uuid4()),
             printer_id=payload["printer_id"],
             user_id=current_user.id,
-            filename=payload["filename"],
+            file_name=payload["filename"],
             status=JobStatus.QUEUED,
             scheduled=payload["datetime"],
         )
@@ -701,7 +714,7 @@ def api_create_job():
             func=start_print,
             trigger="date",
             run_date=job.scheduled,
-            args=[job.printer_id, job.filename],
+            args=[job.printer_id, job.file_name],
             id=str(job.id),
         )
         return make_success({"job_id": job.id})

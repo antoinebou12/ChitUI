@@ -11,7 +11,7 @@ from app.printer_manager import (
     discover_printers, connect_printers, connect_printer, 
     get_printer_status, get_printer_attributes, get_printer_files,
     start_print, pause_print, resume_print, stop_print, delete_file,
-    set_camera_status, rename_printer
+    set_camera_status, rename_printer, get_printer_history, set_timelapse
 )
 
 
@@ -163,6 +163,20 @@ def register_handlers(socketio):
         logger.info(f"Client requested camera action: {printer_id}, enable: {enable}")
         set_camera_status(printer_id, enable)
     
+    @socketio.on('printer_history')
+    def handle_printer_history(data):
+        """Handle a request for past prints."""
+        printer_id = data.get('id')
+        if current_user.is_authenticated and printer_id in printers:
+            get_printer_history(printer_id)
+
+    @socketio.on('action_timelapse')
+    def handle_action_timelapse(data):
+        """Turn the printer's own time-lapse recording on or off."""
+        printer_id = data.get('id')
+        if current_user.is_authenticated and printer_id in printers:
+            set_timelapse(printer_id, bool(data.get('enable')))
+
     @socketio.on('action_rename')
     def handle_action_rename(data):
         """Handle rename action request."""

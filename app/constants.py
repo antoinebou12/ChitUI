@@ -9,16 +9,9 @@ ALLOWED_EXTENSIONS = {"ctb", "goo", "prz"}
 MACHINE_STATUS = {
     0: {"name": "IDLE", "description": "Idle"},
     1: {"name": "PRINTING", "description": "Executing print task"},
-    2: {"name": "PAUSED", "description": "Suspended"},
-    3: {"name": "STOPPED", "description": "Stopped"},
-    4: {"name": "HOMING", "description": "Resetting"},
-    5: {"name": "DROPPING", "description": "Descending"},
-    6: {"name": "LIFTING", "description": "Lifting"},
-    7: {"name": "EXPOSING", "description": "Exposing"},
-    8: {"name": "FILE_TRANSFER", "description": "File transfer in progress"},
-    9: {"name": "EXPOSURE_TEST", "description": "Exposure test in progress"},
-    10: {"name": "DEVICE_CHECK", "description": "Device self‑check in progress"},
-    11: {"name": "UNKNOWN", "description": "Unknown / reserved"},
+    2: {"name": "FILE_TRANSFERRING", "description": "File transfer in progress"},
+    3: {"name": "EXPOSURE_TESTING", "description": "Exposure test in progress"},
+    4: {"name": "DEVICES_TESTING", "description": "Device self‑check in progress"},
 }
 
 # Print statuses
@@ -44,6 +37,25 @@ PRINT_ERROR = {
     3: {"name": "INVLAID_RESOLUTION", "description": "Resolution Mismatch"},
     4: {"name": "UNKNOWN_FORMAT", "description": "Format Mismatch"},
     5: {"name": "UNKNOWN_MODEL", "description": "Machine Model Mismatch"},
+}
+
+# How a print in the history ended
+TASK_STATUS = {1: "finished", 2: "failed", 3: "stopped"}
+
+# Why a print stopped (ErrorStatusReason), in words for the user
+PRINT_CAUSE = {
+    1: "the UV light got too hot", 2: "the strain gauge could not be calibrated", 3: "the resin ran low",
+    4: "the model needs more resin than the vat holds", 5: "no resin was detected", 6: "something is in the way",
+    7: "levelling failed", 8: "the model came off the plate", 9: "the strain gauge is not connected",
+    10: "the screen was not detected", 11: "the release film is worn out", 12: "the USB drive was removed",
+    13: "the X axis did not reach home", 14: "the Z axis did not reach home", 15: "the resin level is too high",
+    16: "the resin level is too low", 17: "an axis did not reach home", 18: "a model is still on the plate",
+    19: "printing went wrong", 20: "a motor moved unexpectedly", 21: "no model was seen on the plate",
+    22: "the model is warping", 23: "the Y axis did not reach home", 24: "the file is damaged",
+    25: "the camera failed", 26: "the network failed", 27: "the server could not be reached",
+    28: "the app disconnected", 29: "the resin feeder needs a check", 30: "the resin container is low",
+    31: "the resin bottle is not connected", 32: "feeding resin took too long",
+    33: "the tank temperature sensor is not connected", 34: "the tank temperature sensor failed",
 }
 
 # File transfer
@@ -87,6 +99,7 @@ CMD = {
     "FILE_LIST": 258,
     "BATCH_DELETE_FILES": 259,
     "DELETE_FILE": 259,
+    "TASK_HISTORY": 320,
     "TASK_DETAILS": 321,
     "VIDEO_STREAM": 386,
     "TIMELAPSE": 387,

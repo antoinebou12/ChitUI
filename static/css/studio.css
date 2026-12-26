@@ -1,0 +1,126 @@
+/* Studio: controls on the left, the build plate on the right, your models along the bottom. */
+
+.studio {
+  display: grid;
+  grid-template: minmax(0, 1fr) 112px / 372px minmax(0, 1fr);
+  grid-template-areas: "work stage" "work shelf";
+  height: calc(100vh - 56px);
+}
+
+/* ── Steps ───────────────────────────────────────────────── */
+.work { grid-area: work; display: flex; flex-direction: column; min-height: 0; background: var(--surface); border-right: 1px solid var(--line); }
+.steps { display: grid; grid-template-columns: repeat(4, auto); margin: 0; padding: 0 .75rem; list-style: none; border-bottom: 1px solid var(--line); }
+.steps button {
+  display: flex; align-items: center; justify-content: center; gap: .4rem; width: 100%; padding: .875rem .25rem;
+  border: 0; border-bottom: 3px solid transparent; background: none; color: var(--ink-soft); font-weight: 500;
+}
+.steps span { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--surface-sunk); font-size: .8125rem; font-weight: 600; }
+.steps button[aria-current] { color: var(--ink); border-bottom-color: var(--shield); }
+.steps button[aria-current] span { background: var(--shield); color: #1d2430; }
+.steps button:disabled { opacity: .55; }
+
+.panel { flex: 1; padding: 1.25rem; overflow-y: auto; }
+.panel .facts { margin: 1rem 0; }
+/* The next step stays in reach however long the panel is. */
+.next { position: sticky; bottom: -1.25rem; margin: 1rem -1.25rem -1.25rem; padding: .875rem 1.25rem 1.25rem; background: var(--surface); border-top: 1px solid var(--line); }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; align-items: end; }
+.search { display: flex; gap: .5rem; }
+.search .btn { flex: none; }
+.after { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: .5rem; margin-top: .75rem; }
+
+.drop {
+  display: grid; place-items: center; min-height: 132px; padding: .75rem; text-align: center; cursor: pointer;
+  border: 2px dashed var(--resin); border-radius: 8px; color: var(--ink-soft);
+}
+.drop strong { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.drop:hover, .drop.over { border-color: var(--exposure); background: var(--exposure-soft); }
+.drop:focus-within { outline: 3px solid var(--exposure); outline-offset: 2px; }
+.drop img { max-height: 180px; max-width: 100%; border-radius: 4px; }
+.drop img:not([hidden]) + span { font-size: .875rem; margin-top: .5rem; }
+
+.kinds { margin: 1.25rem 0; }
+.kind { display: grid; grid-template-columns: auto 1fr; gap: .625rem; padding: .5rem 0; color: var(--ink-soft); font-size: .9375rem; cursor: pointer; }
+.kind strong { display: block; color: var(--ink); font-size: 1rem; }
+.kind input { margin-top: .3rem; accent-color: var(--exposure); }
+
+.sites { display: flex; flex-wrap: wrap; gap: .375rem; margin: 1rem 0; }
+.sites label { position: relative; padding: .25rem .625rem; border: 1px solid var(--line); border-radius: 6px; font-size: .9375rem; cursor: pointer; }
+.sites label:has(:checked) { border-color: var(--exposure); background: var(--exposure-soft); }
+.sites label:has(:focus-visible) { outline: 3px solid var(--exposure); outline-offset: 2px; }
+.sites input { position: absolute; opacity: 0; }
+
+.results { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem .75rem; margin-top: 1rem; }
+.result { display: flex; flex-direction: column; min-width: 0; font-size: .9375rem; }
+.result img, .result .no-image { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 6px; background: var(--surface-sunk); }
+.result a.title { margin-top: .375rem; color: var(--ink); font-weight: 500; line-height: 1.3; text-decoration: none; overflow-wrap: anywhere; }
+.result a.title:hover { text-decoration: underline; }
+.result .hint { margin-bottom: .5rem; }
+.result .btn { margin-top: auto; }
+
+.source { display: flex; align-items: center; gap: .75rem; margin: .75rem 0 0; }
+.source[hidden] { display: none; }
+.source img { width: 72px; height: 72px; object-fit: contain; border-radius: 6px; background: var(--surface-sunk); }
+
+.issues { display: grid; gap: .5rem; margin-bottom: 1.25rem; }
+.turns { display: grid; grid-template-columns: repeat(3, auto); gap: .5rem; }
+.turns .btn { padding-inline: .25rem; }
+.supports { margin: 1.25rem 0 .5rem; }
+.supports .form-check-label { font-weight: 500; }
+.form-check-input:checked { background-color: var(--exposure); border-color: var(--exposure); }
+
+/* ── Build plate ─────────────────────────────────────────── */
+.stage { grid-area: stage; position: relative; min-width: 0; min-height: 0; background: #141924; overflow: hidden; }
+.viewer { position: absolute; inset: 0; }
+.viewer canvas { display: block; touch-action: none; }
+.flat-view { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.stage-hint { position: absolute; left: 0; right: 0; bottom: 1.5rem; margin: 0; text-align: center; color: #a3adbc; pointer-events: none; }
+.stage-tools { position: absolute; top: .75rem; left: .75rem; display: flex; gap: .375rem; }
+.stage-button { padding: .375rem .75rem; border: 1px solid #566072; border-radius: 6px; background: rgb(29 36 48 / .85); color: #e8ecf1; }
+.stage-button:hover { background: #2a3343; }
+.stage-button[aria-pressed="true"] { background: #f08a00; border-color: #f08a00; color: #1d2430; }
+
+/* Sliced: the model cut open beside the layer that the screen lights up. */
+.split .viewer, .split .flat-view { right: 50%; width: 50%; }
+.layers {
+  position: absolute; inset: 0 0 0 50%; display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) 92px;
+  border-left: 1px solid #374154; background: #000; color: #e8ecf1;
+}
+.layers[hidden] { display: none; }
+.layer-view { position: relative; display: grid; place-items: center; min-height: 0; padding: 3.75rem 1rem 1rem; }
+.layer-view img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.layer-zoom { position: absolute; top: .75rem; left: .75rem; display: flex; gap: .375rem; }
+.layer-scrub { display: grid; grid-template-columns: 1fr 26px; min-height: 0; padding: .75rem .5rem .75rem 0; background: #141924; }
+/* The slider's thumb stops half its width from either end; so does the outline. */
+.layer-scrub svg { width: 100%; height: calc(100% - 16px); margin: 8px 0; cursor: pointer; overflow: visible; }
+.layer-scrub path { fill: #4b4185; }
+.layer-scrub svg:hover path { fill: #5f53a8; }
+.layer-scrub input { width: 26px; height: 100%; margin: 0; writing-mode: vertical-lr; direction: rtl; accent-color: #a493ff; }
+.layer-bar { grid-column: 1 / -1; display: flex; align-items: center; gap: .875rem; padding: .625rem .75rem; border-top: 1px solid #374154; background: #141924; font-variant-numeric: tabular-nums; }
+.layer-light { color: #b9aeff; font-size: .875rem; }
+#btnPlay { min-width: 6.25rem; }
+
+.busy { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(15 19 26 / .72); }
+.busy[hidden] { display: none; }
+.busy-box { display: grid; gap: .875rem; justify-items: start; width: min(360px, 90%); padding: 1.25rem; border-radius: 10px; background: var(--surface); color: var(--ink); }
+.busy-box .meter { width: 100%; }
+
+/* ── Library ─────────────────────────────────────────────── */
+.shelf { grid-area: shelf; min-width: 0; background: var(--surface); border-top: 1px solid var(--line); }
+.shelf ul { display: flex; gap: .625rem; height: 100%; margin: 0; padding: .625rem .875rem; list-style: none; overflow-x: auto; }
+.shelf .hint { align-self: center; }
+.shelf button { position: relative; display: block; width: 90px; height: 90px; padding: 0; border: 3px solid transparent; border-radius: 8px; background: #1d2430; overflow: hidden; }
+.shelf img { width: 100%; height: 100%; object-fit: cover; }
+.shelf button span { position: absolute; inset: auto 0 0; padding: .625rem .375rem .125rem; color: #fff; font-size: .8125rem; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: linear-gradient(transparent, rgb(15 19 26 / .9) 45%); }
+.shelf button[aria-current] { border-color: var(--shield); }
+
+@media (max-width: 800px) {
+  .studio { height: auto; grid-template: 46vh 112px auto / minmax(0, 1fr); grid-template-areas: "stage" "shelf" "work"; }
+  .work { border-right: 0; border-top: 1px solid var(--line); }
+  .steps { position: sticky; top: 0; z-index: 5; background: var(--surface); }
+  .studio:has(.split) { grid-template-rows: 78vh 112px auto; }
+  /* Nothing to look at yet: start with what to do. */
+  .studio:not(:has(#viewer[data-shows], #busy:not([hidden]))) { grid-template: auto 112px / minmax(0, 1fr); grid-template-areas: "work" "shelf"; }
+  .studio:not(:has(#viewer[data-shows], #busy:not([hidden]))) .stage { display: none; }
+  .split .viewer, .split .flat-view { right: 0; bottom: 58%; width: 100%; height: 42%; }
+  .layers { inset: 42% 0 0; border-left: 0; border-top: 1px solid #374154; }
+}

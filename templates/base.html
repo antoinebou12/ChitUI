@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ChitUI: create, prepare and print models on SDCP resin printers">
+  <title>{% block title %}ChitUI{% endblock %}</title>
+
+  <link rel="icon" type="image/png" sizes="48x48" href="{{ url_for('static', filename='img/favicon-48x48.png') }}">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='img/apple-touch-icon.png') }}">
+  <link rel="manifest" href="{{ url_for('static', filename='site.webmanifest') }}">
+
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/bootstrap.min.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/bootstrap-icons.min.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/chitui.css') }}">
+  {% block styles %}{% endblock %}
+  <script src="{{ url_for('static', filename='js/theme-toggle.js') }}"></script>
+</head>
+<body class="{% block body_class %}{% endblock %}">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  {% if current_user.is_authenticated %}
+  <header class="topbar">
+    <a class="brand" href="{{ url_for('routes.index') }}">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+        <path class="brand-plate" d="M4 3h16v3H4z"/>
+        <path class="brand-part" d="M8 7h8v2H8zM7 10h10v2H7zM8.500 13h7v2h-7z"/>
+        <path class="brand-light" d="M3 18h18v3H3z"/>
+      </svg>
+      ChitUI
+    </a>
+    <nav aria-label="Main">
+      <a href="{{ url_for('routes.index') }}" {% if request.endpoint == 'routes.index' %}aria-current="page"{% endif %}>Printers</a>
+      <a href="{{ url_for('routes.studio') }}" {% if request.endpoint == 'routes.studio' %}aria-current="page"{% endif %}>Studio</a>
+      {% if current_user.is_admin() %}
+      <a href="{{ url_for('routes.admin') }}" {% if request.endpoint == 'routes.admin' %}aria-current="page"{% endif %}>Admin</a>
+      {% endif %}
+    </nav>
+    <div class="topbar-end">
+      {% block topbar %}{% endblock %}
+      <button type="button" class="icon-button" id="themeToggle" aria-label="Switch between light and dark">
+        <i class="bi bi-moon-stars" aria-hidden="true"></i>
+      </button>
+      <div class="dropdown">
+        <button type="button" class="icon-button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Account">
+          <i class="bi bi-person-circle" aria-hidden="true"></i>
+        </button>
+        <ul class="dropdown-menu dropdown-menu-end">
+          <li><span class="dropdown-item-text text-body-secondary">Signed in as {{ current_user.username }}</span></li>
+          <li><a class="dropdown-item" href="{{ url_for('auth.account') }}">Your account</a></li>
+          <li><a class="dropdown-item" href="{{ url_for('auth.logout') }}">Log out</a></li>
+        </ul>
+      </div>
+    </div>
+  </header>
+  {% endif %}
+
+  <main id="main" class="{% block main_class %}{% endblock %}">
+    {% block content %}{% endblock %}
+  </main>
+
+  <div class="drop-anywhere" id="dropAnywhere" hidden></div>
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+  <dialog id="confirmDialog" class="confirm" aria-labelledby="confirmTitle">
+    <form method="dialog">
+      <h2 id="confirmTitle"></h2>
+      <p id="confirmText"></p>
+      <input class="form-control" id="confirmInput" maxlength="60" aria-labelledby="confirmTitle" hidden>
+      <div class="confirm-actions">
+        <button class="btn btn-quiet" value="cancel">Cancel</button>
+        <button class="btn" id="confirmButton" value="ok"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="{{ url_for('static', filename='js/bootstrap.bundle.min.js') }}"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

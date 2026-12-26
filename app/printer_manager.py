@@ -15,6 +15,7 @@ from collections import defaultdict
 from threading import Lock, Thread
 from typing import Any, Dict, List, Optional
 
+import gevent
 import requests
 import websocket
 from loguru import logger
@@ -22,7 +23,8 @@ from tqdm import tqdm
 import threading
 
 from app import printers, websockets, upload_progress
-from app.constants import CAMERA_ENABLED_MODELS, CMD, MACHINE_STATUS, PRINTER_ICONS
+from app.constants import (CAMERA_ENABLED_MODELS, CMD, MACHINE_STATUS, PRINT_CAUSE, PRINT_STATUS,
+                           PRINTER_ICONS, TASK_STATUS)
 
 # Configure logging
 import logging
@@ -240,6 +242,48 @@ def discover_printer_by_ip(ip: str, timeout: float = DEFAULT_TIMEOUT) -> Dict[st
     return discovered
 
 
+JOB_FIELDS = ("machine_status", "print_status", "print_progress", "current_file", "remain_time",
+              "layer", "total_layers")
+LIVE_FIELDS = JOB_FIELDS + ("status", "files", "acks", "resolution", "build_volume", "camera_status",
+                            "supports_camera", "health", "history")
+
+# Wear and condition, as named in status and attribute messages
+HEALTH = {
+    "TempOfUVLED": "uv_temp", "TempOfUVLEDMax": "uv_temp_max",  # °C
+    "ReleaseFilm": "film_used", "ReleaseFilmMax": "film_max",   # layers pulled off the film
+    "PrintScreen": "screen_seconds", "TempOfBox": "box_temp",
+    "RemainingMemory": "free_bytes", "UsbDiskStatus": "usb", "TimeLapseStatus": "timelapse",
+}
+
+
+def update_health(printer: Dict[str, Any], message: Dict[str, Any]) -> None:
+    printer.setdefault("health", {}).update({
+        ours: message[theirs] for theirs, ours in HEALTH.items() if isinstance(message.get(theirs), (int, float))})
+
+
+def add_printer_defaults(pid: str, printer: Dict[str, Any]) -> None:
+    """
+    Fill in the fields that status updates and the web UI expect on every printer.
+
+    Finding a printer again must not forget what its live connection already told us.
+    """
+    known = printers.get(pid, {})
+    for key in JOB_FIELDS:
+        printer.setdefault(key, None)
+    printer.update({key: known[key] for key in LIVE_FIELDS if key in known})
+    printer["id"] = pid
+    model = f"{printer['brand']}_{printer['model']}".lower().replace(" ", "")
+    printer.setdefault("supports_camera", False)
+    for name, config in CAMERA_ENABLED_MODELS.items():
+        if name in model:
+            printer["supports_camera"] = True
+            printer["camera_config"] = config
+            break
+    icon = next((path for key, path in PRINTER_ICONS.items() if key.split("_")[-1] in model),
+                PRINTER_ICONS["default"])
+    printer.setdefault("icon", icon)
+
+
 def save_discovered_printer(data, addr=None):
     """Parse printer data with robust error handling."""
     try:
@@ -303,9 +347,9 @@ def save_discovered_printer(data, addr=None):
         
         logger.info(f"Discovered: {printer['name']} ({printer['ip']})")
         
-        if printer_id:
-            printers[printer_id] = printer
-        
+        add_printer_defaults(printer_id, printer)
+        printers[printer_id] = printer
+
         return printer
     except Exception as e:
         logger.error(f"Error parsing printer data: {e}")
@@ -328,6 +372,12 @@ def save_discovered_printer(data, addr=None):
         return None
 def add_printer_manually(name: str, ip: str, model: str = "unknown", brand: str = "unknown") -> Dict[str, Any]:
     """Manually add a printer when UDP broadcast is disabled."""
+    # Requests are addressed by mainboard ID, so ask this one address for it first.
+    for found in discover_printer_by_ip(ip).values():
+        found["manually_added"] = True
+        Thread(target=connect_printer, args=(found["id"],), daemon=True).start()
+        return found
+
     pid = hashlib.md5(ip.encode()).hexdigest()
 
     printer: Dict[str, Any] = {
@@ -380,6 +430,12 @@ def connect_printer(pid: str) -> bool:
         return False
     
     printer = printers[pid]
+    current = websockets.get(pid)
+    if current:
+        if f"//{printer['ip']}:" in current.url:
+            return True  # already connected, or retrying by itself
+        current.close()
+
     logger.info(f"Connecting to printer: {printer['name']} ({printer['ip']})")
     
     websocket.setdefaulttimeout(WS_TIMEOUT)
@@ -397,7 +453,7 @@ def connect_printer(pid: str) -> bool:
                 on_error=lambda _, err: _ws_error(pid, err),
             )
             websockets[pid] = ws
-            Thread(target=lambda: ws.run_forever(reconnect=5, ping_interval=30, ping_timeout=10), daemon=True).start()
+            Thread(target=lambda: ws.run_forever(reconnect=5, ping_interval=60, ping_timeout=30), daemon=True).start()
             return True
         except OSError as exc:
             logger.warning(f"Port {port} failed: {exc}")
@@ -411,6 +467,8 @@ def connect_printer(pid: str) -> bool:
 
 def _ws_open(pid: str):
     """WebSocket open event handler."""
+    if pid not in printers:  # removed while connecting
+        return
     with printer_lock:
         printers[pid]["status"] = "connected"
         printers[pid]["last_seen"] = time.time()
@@ -425,9 +483,13 @@ def _ws_open(pid: str):
 
 def _ws_close(pid: str, code: int, msg: str):
     """WebSocket close event handler."""
+    if pid not in printers:  # removed by the user
+        return
     with printer_lock:
         printers[pid]["status"] = "disconnected"
     logger.info(f"WS closed ({code}): {printers[pid]['name']} – {msg}")
+    from app import socketio
+    socketio.emit("printers", printers)
 
 
 def _ws_error(pid: str, err: Exception):
@@ -520,31 +582,34 @@ def _on_status(pid: str, packet: Dict[str, Any]):
         p = printers[pid]
         prev = p.get("machine_status")
         p["machine_status"] = machine_status_name
+        update_health(p, status)
         
         if machine_status_name == "PRINTING":
+            # Field names from the SDCP 3.0.0 specification; ticks are milliseconds.
             info = status.get("PrintInfo", {})
-            p["print_status"] = info.get("PrintStatus")
+            p["print_status"] = PRINT_STATUS.get(info.get("Status"), {}).get("name")
             p["current_file"] = info.get("Filename")
             
             # Calculate progress safely
             try:
-                layer = int(info.get("Layer", 0))
-                total_layers = int(info.get("TotalLayer", 1)) or 1
-                p["print_progress"] = round((layer / total_layers) * 100)
+                p["layer"] = int(info.get("CurrentLayer", 0))
+                p["total_layers"] = int(info.get("TotalLayer", 0))
+                p["print_progress"] = round(p["layer"] / (p["total_layers"] or 1) * 100)
             except (TypeError, ValueError):
                 p["print_progress"] = None
-            
-            p["remain_time"] = info.get("RemainTime")
-            
-        elif machine_status_name == "PAUSED":
-            p["print_status"] = "PAUSED"
-            
+            try:
+                ticks = int(info.get("TotalTicks", 0)) - int(info.get("CurrentTicks", 0))
+                p["remain_time"] = max(0, ticks // 1000) or None
+            except (TypeError, ValueError):
+                p["remain_time"] = None
+
         elif machine_status_name == "IDLE":
             finished = prev == "PRINTING"  # Just completed a job
             p["print_status"] = None
             p["current_file"] = None
             p["print_progress"] = None
             p["remain_time"] = None
+            p["layer"] = p["total_layers"] = None
     
     # Emit status update to all clients
     from app import socketio
@@ -556,10 +621,14 @@ def _on_status(pid: str, packet: Dict[str, Any]):
         "print_progress": printers[pid]["print_progress"],
         "current_file": printers[pid]["current_file"],
         "remain_time": printers[pid]["remain_time"],
+        "layer": printers[pid].get("layer"),
+        "total_layers": printers[pid].get("total_layers"),
+        "health": printers[pid]["health"],
     })
     
     # Auto-start next in queue after completion
     if finished:
+        get_printer_history(pid)
         _start_next(pid)
 
 
@@ -574,10 +643,15 @@ def _on_attributes(pid: str, packet: Dict[str, Any]):
             "build_volume": attrs.get("XYZsize"),
             "camera_status": attrs.get("CameraStatus") == 1,
         })
+        if attrs.get("CameraStatus") == 1:
+            printers[pid]["supports_camera"] = True
+        update_health(printers[pid], attrs)
     
     # Emit attributes update to all clients
     from app import socketio
-    socketio.emit("printer_attributes", {"id": pid, "attributes": attrs})
+    socketio.emit("printer_attributes", {
+        "id": pid, "attributes": attrs, "health": printers[pid]["health"],
+        "supports_camera": printers[pid]["supports_camera"]})
 
 
 def _on_response(pid: str, packet: Dict[str, Any]):
@@ -586,6 +660,19 @@ def _on_response(pid: str, packet: Dict[str, Any]):
     cmd = cmd_data.get("Cmd")
     response_data = cmd_data.get("Data", {})
     
+    with printer_lock:
+        printers[pid].setdefault("acks", {})[str(cmd)] = {
+            "ack": response_data.get("Ack"), "at": time.time(), "video": response_data.get("VideoUrl")}
+
+    if cmd == CMD["TASK_HISTORY"]:
+        # The specification does not say which end is the newest, so take both.
+        tasks = response_data.get("HistoryData") or []
+        _ws_send(pid, "TASK_DETAILS", {"Id": tasks if len(tasks) <= 60 else tasks[:30] + tasks[-30:]})
+        return
+    if cmd == CMD["TASK_DETAILS"]:
+        _on_history(pid, response_data.get("HistoryDetailList") or [])
+        return
+
     # Process file list response
     if cmd == CMD["FILE_LIST"]:
         url = response_data.get("Url", "/local")
@@ -602,11 +689,41 @@ def _on_response(pid: str, packet: Dict[str, Any]):
     })
 
 
+def _on_history(pid: str, tasks: List[Dict[str, Any]]):
+    """Keep the latest prints in our own words."""
+    def number(value):
+        return value if isinstance(value, (int, float)) else 0
+
+    host = f"http://{printers[pid]['ip']}"
+    history = []
+    for task in tasks:
+        begin, end = number(task.get("BeginTime")), number(task.get("EndTime"))
+        video = str(task.get("TimeLapseVideoUrl") or "")
+        history.append({
+            "name": str(task.get("TaskName") or "").split("/")[-1],
+            "begin": begin,
+            "seconds": max(0, end - begin) if end else None,
+            "result": TASK_STATUS.get(task.get("TaskStatus"), "unknown"),
+            "reason": PRINT_CAUSE.get(task.get("ErrorStatusReason")),
+            "layers": number(task.get("AlreadyPrintLayer")),
+            "resin_ml": round(number(task.get("CurrentLayerTalVolume")), 1),
+            # Only link to files on the printer itself.
+            "video": video if task.get("TimeLapseVideoStatus") == 1
+            and video.startswith((host + ":", host + "/")) else None,
+        })
+    history.sort(key=lambda t: t["begin"], reverse=True)
+    with printer_lock:
+        printers[pid]["history"] = history[:30]
+    from app import socketio
+    socketio.emit("printer_history", {"id": pid, "history": history[:30]})
+
+
 def _on_error(pid: str, packet: Dict[str, Any]):
     """Process printer error messages."""
     error_data = packet.get("Data", {}).get("Data", {})
     error_code = error_data.get("ErrorCode")
-    error_str = error_data.get("ErrorStr", f"Error code: {error_code}")
+    known = {"1": "The file arrived damaged. Send it again.", "2": "The printer cannot read this file format."}
+    error_str = error_data.get("ErrorStr") or known.get(str(error_code), f"Error code: {error_code}")
     
     logger.error(f"Printer error ({pid}): {error_str}")
     
@@ -625,6 +742,8 @@ def _on_notice(pid: str, packet: Dict[str, Any]):
     message = notice_data.get("Message", "Notification from printer")
     
     logger.info(f"Printer notice ({pid}): {message}")
+    if notice_data.get("Type") == 1:  # "history synchronised", nothing the user has to know
+        return
     
     # Emit notice to all clients
     from app import socketio
@@ -687,9 +806,29 @@ def get_printer_attributes(pid: str) -> bool:
     return _ws_send(pid, "ATTRIBUTES")
 
 
+def answer_to(pid: str, command: str, asked: float, patience: float = 3) -> Optional[Dict[str, Any]]:
+    """Wait for the printer's reply to a command sent at `asked`, without blocking the server."""
+    while time.time() - asked < patience:
+        answer = printers.get(pid, {}).get("acks", {}).get(str(CMD[command]))
+        if answer and answer["at"] >= asked:
+            return answer
+        gevent.sleep(0.05)
+    return None
+
+
 def get_printer_files(pid: str, url: str = "/local") -> bool:
     """Request printer files."""
     return _ws_send(pid, "FILE_LIST", {"Url": url})
+
+
+def get_printer_history(pid: str) -> bool:
+    """Request the list of past prints; their details follow by themselves."""
+    return _ws_send(pid, "TASK_HISTORY")
+
+
+def set_timelapse(pid: str, enable: bool) -> bool:
+    """Let the printer film its next prints, or stop doing so."""
+    return _ws_send(pid, "TIMELAPSE", {"Enable": int(enable)}) and get_printer_status(pid)
 
 
 def start_print(pid: str, filename: str) -> bool:
@@ -719,12 +858,12 @@ def delete_file(pid: str, filename: str) -> bool:
 
 def set_camera_status(pid: str, enable: bool = True) -> bool:
     """Enable or disable the camera."""
-    return _ws_send(pid, "CAMERA_CONTROL", {"Enable": 1 if enable else 0})
+    return _ws_send(pid, "VIDEO_STREAM", {"Enable": 1 if enable else 0})
 
 
 def rename_printer(pid: str, new_name: str) -> bool:
     """Rename a printer."""
-    result = _ws_send(pid, "RENAME_PRINTER", {"Name": new_name})
+    result = _ws_send(pid, "CHANGE_PRINTER_NAME", {"Name": new_name})
     
     if result and pid in printers:
         with printer_lock:
@@ -737,7 +876,7 @@ def rename_printer(pid: str, new_name: str) -> bool:
 # Upload and diagnostics utilities
 # ----------------------------------------------------------------------------
 
-def upload_file_to_printer(task_id: str, pid: str, filepath: str):
+def upload_file_to_printer(task_id: str, pid: str, filepath: str, previews=None):
     """
     Upload a file to the printer.
     
@@ -745,6 +884,7 @@ def upload_file_to_printer(task_id: str, pid: str, filepath: str):
         task_id (str): Upload task ID
         pid (str): Printer ID
         filepath (str): Path to file
+        previews: Where to remember what the file looks like
     """
     if pid not in printers:
         logger.error(f"Cannot upload file to printer {pid}: not found")
@@ -769,6 +909,9 @@ def upload_file_to_printer(task_id: str, pid: str, filepath: str):
         logger.error(f"Error calculating MD5 hash: {e}")
         update_upload_progress(task_id, 0, "error", f"File read error: {str(e)}")
         return
+
+    if previews:
+        previews.remember(filepath)
 
     file_stats = os.stat(filepath)
     filename = os.path.basename(filepath)
@@ -818,7 +961,8 @@ def upload_file_to_printer(task_id: str, pid: str, filepath: str):
                     if not upload_file_part(url, post_data, filename, file_part, offset, extra_headers):
                         logger.error(f"Failed to upload part {i}/{num_parts} of file {filename}")
                         update_upload_progress(task_id, progress, "error", "Upload failed")
-                        break
+                        os.remove(filepath)
+                        return
 
                 pbar.update(1)
 
@@ -962,16 +1106,14 @@ def debug_printer_connection(ip: str) -> dict:
         # Test ping
         try:
             logger.info(f"Pinging {ip}...")
-            ping_result = subprocess.run(['ping', '-c', '2', '-W', '2', ip],
-                                        capture_output=True, text=True)
-            if ping_result.returncode == 0:
+            if _ping(ip):
                 results["ping"]["status"] = "success"
                 results["ping"]["message"] = "Ping successful"
                 logger.info(f"Ping successful")
             else:
                 results["ping"]["status"] = "failed"
                 results["ping"]["message"] = "Ping failed"
-                logger.warning(f"Ping failed: {ping_result.stderr}")
+                logger.warning(f"No answer to ping from {ip}")
         except Exception as ping_err:
             results["ping"]["status"] = "error"
             results["ping"]["message"] = f"Error: {str(ping_err)}"

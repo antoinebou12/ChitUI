@@ -42,6 +42,10 @@ class User(db.Model, UserMixin):
         """Hash and store password."""
         self.password_hash = generate_password_hash(password)
     
+    def set_password(self, password):
+        """Change the password."""
+        self.password = password
+
     def check_password(self, password):
         """Check password against stored hash."""
         return check_password_hash(self.password_hash, password)

@@ -1,1 +1,12 @@
 .venv
+.venv-gen
+.git
+models
+data
+tests
+test-results
+backups
+instance
+logs
+*.log
+**/__pycache__

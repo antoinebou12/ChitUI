@@ -13,7 +13,6 @@ from flask_login import LoginManager
 from flask_migrate import Migrate
 from flask_swagger_ui import get_swaggerui_blueprint
 from loguru import logger
-from werkzeug.security import generate_password_hash
 from apscheduler.schedulers.background import BackgroundScheduler
 
 # Initialize extensions
@@ -47,6 +46,7 @@ def create_app(config=None):
     app.config['UPLOAD_FOLDER'] = config.get('upload_folder', 'uploads')
     app.config['MAX_CONTENT_LENGTH'] = config.get('max_upload_size_bytes', 1024**3)
     app.config['DEBUG'] = config.get('debug', False)
+    app.config['DATA_FOLDER'] = config.get('data_folder')  # Studio library; default ./data
 
     # ── FIXED: Ensure we write our app log into the configured log_folder ─────
     log_folder = config.get('log_folder', 'logs')
@@ -68,10 +68,13 @@ def create_app(config=None):
     from app.routes import routes_bp
     from app.auth import auth_bp
     from app.api import api_bp
+    from app.studio.api import studio_bp, access_keys
+    from app.access import ALLOWED
 
     app.register_blueprint(routes_bp)
     app.register_blueprint(auth_bp, url_prefix='/auth')
     app.register_blueprint(api_bp, url_prefix='/api')
+    app.register_blueprint(studio_bp, url_prefix='/api/studio')
 
     # ── Swagger UI ─────────────────────────────────────────────────────────
     swagger_bp = get_swaggerui_blueprint(
@@ -101,6 +104,15 @@ def create_app(config=None):
     @login_manager.user_loader
     def load_user(user_id):
         return User.query.get(user_id)
+
+    @login_manager.request_loader
+    def load_user_by_key(request):
+        """Programs send an access key instead of signing in."""
+        scheme, _, key = request.headers.get('Authorization', '').partition(' ')
+        if scheme.lower() != 'bearer' or request.blueprint not in ALLOWED:
+            return None
+        owner = access_keys().owner(key.strip())
+        return User.query.get(owner) if owner else None
     
     app.config['_start_time'] = time.time()
 
@@ -116,7 +128,7 @@ def _create_admin_user(config):
         admin = User(
             id=str(uuid.uuid4()),
             username=config['admin_user'],
-            password=generate_password_hash(config['admin_password']),
+            password=config['admin_password'],  # the model hashes it
             role='admin'
         )
         db.session.add(admin)
@@ -157,7 +169,7 @@ def _schedule_existing_jobs():
             func=start_print,
             trigger='date',
             run_date=job.scheduled,
-            args=[job.printer_id, job.filename],
+            args=[job.printer_id, job.file_name],
             id=str(job.id),
         )
     logger.info("Existing print jobs scheduled")

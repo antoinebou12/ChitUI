@@ -51,6 +51,9 @@ Pillow
 numpy
 shapely
 trimesh
+scipy        # mesh analysis in Studio
+networkx     # mesh repair, 3MF import
+lxml         # 3MF import
 
 apscheduler
 

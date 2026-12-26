@@ -4,9 +4,13 @@ A modern web UI for managing Chitubox SDCP 3.0-compatible resin 3D printers.
 
 ## ✨ Features
 
+- **🧊 Studio** - Go from an idea to a sliced file in the browser: import a model, search model sites, or turn a picture into a 3D model with AI that runs on your own computer
+- **🔪 Built-in slicer** - Supports, copies, print time and resin use, with a picture of every layer before you print
+- **🤖 Works with AI assistants** - An [MCP server](#-ai-assistants-mcp) lets Claude and others prepare models and watch your printers
 - **🔍 Smart Discovery** - Automatically detect SDCP-compatible printers on your local network
 - **📊 Real-time Monitoring** - Track print progress, status, and parameters with live updates
-- **📁 File Management** - Upload, organize and manage print files directly from the web interface
+- **📁 File Management** - Files on the printer and its USB drive, with previews, print time and resin for files sent from ChitUI
+- **🩺 Condition and history** - Release film wear, screen hours, free storage, and past prints with the reason they failed
 - **📷 Camera Integration** - Live stream from printers with built-in cameras (like Elegoo Saturn 4 Ultra)
 - **🖱️ Remote Control** - Start, pause, resume and stop prints from anywhere on your network
 - **👥 Multi-user Support** - Role-based authentication with admin and user privileges
@@ -15,14 +19,12 @@ A modern web UI for managing Chitubox SDCP 3.0-compatible resin 3D printers.
 - **📦 Docker Ready** - Easy deployment using Docker with host network support
 
 
-
 ## 🖼️ Screenshots
-![Printer List](https://github.com/user-attachments/assets/9077c509-8605-45e3-84ce-fd214f875b49)
-![File Management](https://github.com/user-attachments/assets/b7696317-efa1-403d-b411-40d320f0ad1e)
-![Print Status](https://github.com/user-attachments/assets/df432a33-8e3c-43f1-a9ee-82a39febde0a)
-![Info](https://github.com/user-attachments/assets/7a7aadc4-52c0-4999-9fcf-8d0e5031d221)
-![Admin](https://github.com/user-attachments/assets/a89df49b-ad1e-40b9-9527-9e2d91e7985b)
 
+![Following a print](docs/images/printers.png)
+![Preparing a model that AI made from a picture](docs/images/studio-prepare.png)
+![Slicing a model, with the picture of each layer](docs/images/studio-slicing.png)
+<img src="docs/images/phone.png" alt="Studio on a phone" width="300">
 
 ## 🚀 Installation
 
@@ -30,14 +32,15 @@ A modern web UI for managing Chitubox SDCP 3.0-compatible resin 3D printers.
 
 - Python 3.10 or newer
 - Network access to your SDCP-compatible 3D printers
-- For camera functionality: working cameras on your printers
+- For the camera: a printer with a camera, and [ffmpeg](https://ffmpeg.org/download.html) on the computer that runs ChitUI
+- For AI-made models: an NVIDIA graphics card (see [Studio](#-studio))
 
 ### Method 1: Standard Installation
 
 1. **Clone the repository**:
    ```bash
-   git clone https://github.com/yourusername/chitui.git
-   cd chitui
+   git clone https://github.com/antoinebou12/ChitUI.git
+   cd ChitUI
    ```
 
 2. **Create and activate a virtual environment**:
@@ -178,6 +181,49 @@ Specify a custom backup location:
 python main.py backup-db --backup-dir /path/to/backups
 ```
 
+## 🧊 Studio
+
+Open **Studio** and follow the four steps: Model, Prepare, Slice, Print.
+
+**Get a model**
+
+| From | What you need |
+|------|---------------|
+| A file | STL, OBJ, 3MF, GLB, PLY or ZIP |
+| A picture, as a relief or lithophane | Nothing |
+| A picture, as a full 3D object | The generator below |
+| Smithsonian 3D | Nothing |
+| Sketchfab | Searching is free, importing needs your API token |
+| Thingiverse | Your API token |
+| MyMiniFactory, Cults3D | Your API key. Search only, downloads happen on their site |
+| Printables, MakerWorld, Thangs, Nexprint, Creality Cloud | ChitUI opens their search page. They have no public API |
+
+**Install the 3D generator** (optional, a download of several GB, needs an NVIDIA card):
+
+```bash
+python scripts/setup_generator.py
+```
+
+It runs [Hunyuan3D-2mini](https://huggingface.co/tencent/Hunyuan3D-2mini) on your computer; pictures are not sent
+anywhere. It gets its own environment in `.venv-gen` and puts its weights in `models/`. Delete both to uninstall.
+Tencent's licence does not cover use in the European Union, the United Kingdom or South Korea.
+
+**Slice** writes `.goo` files for Elegoo Saturn, Mars and Jupiter printers. Take the exposure times from your resin's data
+sheet, and look through the layers before you print.
+
+## 🤖 AI assistants (MCP)
+
+`chitui_mcp.py` is an [MCP](https://modelcontextprotocol.io) server built with [FastMCP 4](https://gofastmcp.com). It lets an
+assistant find or make models, prepare and slice them, look at layers and the camera, send files and follow prints.
+Starting or stopping a print always asks you first.
+
+1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/).
+2. In ChitUI, open **Your account** and choose **Create access key**.
+3. Copy the command for Claude Code, or the settings for Claude Desktop and other apps.
+
+The key acts for your user, but only for printers and Studio. You can replace or remove it on the same page.
+ChitUI uses plain HTTP, so only use the key on a network you trust.
+
 ## ⚙️ Configuration
 
 ### Configuration File
@@ -224,7 +270,7 @@ You can also configure ChitUI using environment variables:
 ChitUI is compatible with printers that support the Chitubox SDCP 3.0 protocol, including:
 
 ### Elegoo Saturn Series
-- Saturn Ultra 16K
+- Saturn 4 Ultra 16K
 - Saturn 4 Ultra
 - Saturn 4
 - Saturn 3 Ultra
@@ -255,6 +301,8 @@ ChitUI is compatible with printers that support the Chitubox SDCP 3.0 protocol, 
 
 2. **Camera streaming not working**:
    - Verify that your printer model has a built-in camera
+   - Install ffmpeg on the computer that runs ChitUI
+   - Close other apps that show the camera: most printers allow one viewer. ChitUI shares its stream between browsers
    - Ensure the printer firmware is up to date
    - Check if the camera is enabled in the printer settings
 
@@ -285,11 +333,15 @@ Contributions are welcome! Here's how you can help:
 2. Install development dependencies:
    ```bash
    pip install -r requirements-dev.txt
+   playwright install chromium
    ```
 3. Run tests:
    ```bash
    pytest
+   pytest --headed --slowmo 300 tests/test_studio.py    # watch it work
    ```
+   The tests drive a real ChitUI in a browser against a pretend printer on your own computer. They never contact a real
+   printer or the internet. Screenshots are saved to `test-results/`.
 
 ## 📜 License
 
@@ -297,7 +349,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## 📧 Contact
 
-- GitHub Issues: [https://github.com/antoinebou12/chitui/issues](https://github.com/yourusername/chitui/issues)
+- GitHub Issues: [https://github.com/antoinebou12/ChitUI/issues](https://github.com/antoinebou12/ChitUI/issues)
 - Email: your.email@example.com
 - Discord: [Join our server](https://discord.gg/yourlink)
 

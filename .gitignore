@@ -1,3 +1,19 @@
 .venv
 test.py
 __pycache__
+
+# Studio: local model library, API keys, generator and its weights
+/data
+/models
+/.venv-gen
+
+# Playwright
+/test-results
+
+# Accounts, logs and uploads of this computer: never publish these
+/instance
+/logs
+/backups
+/uploads
+*.db
+*.log

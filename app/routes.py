@@ -3,19 +3,21 @@ Web routes for ChitUI
 """
 import sys
 import threading
-from flask import Blueprint, flash, render_template, redirect, url_for, request, jsonify, Response, send_from_directory, abort
+from flask import Blueprint, flash, render_template, redirect, url_for, request, jsonify, Response, send_file, send_from_directory, abort
 from flask_login import login_required, current_user
 from werkzeug.utils import secure_filename
 import os
 import time
 import json
 import uuid
-import requests
+import gevent
 from threading import Thread
 from loguru import logger
 from app import printers, upload_progress
 from app.models import User
-from app.printer_manager import get_printer_files, upload_file_to_printer, set_camera_status
+from app.camera import BOUNDARY, CameraError, open_camera, pictures
+from app.printer_manager import upload_file_to_printer
+from app.studio.api import previews_of
 from app.utils import is_allowed_file, get_config
 
 # Create blueprint - THIS VARIABLE NAME MUST MATCH THE IMPORT IN __init__.py
@@ -30,6 +32,12 @@ def index():
                            user=current_user, 
                            is_admin=current_user.is_admin())
 
+@routes_bp.route('/studio')
+@login_required
+def studio():
+    """Create, find, prepare and print models."""
+    return render_template('studio.html', user=current_user, is_admin=current_user.is_admin())
+
 @routes_bp.route('/viewer')
 @login_required
 def model_viewer():
@@ -38,6 +46,8 @@ def model_viewer():
 @routes_bp.route('/admin')
 @login_required
 def admin():
+    if not current_user.is_admin():
+        return redirect(url_for('routes.index'))
     users = User.query.all()
     return render_template(
         'admin.html',
@@ -85,7 +95,7 @@ def progress():
                     if task_id in last_progress:
                         del last_progress[task_id]
             
-            time.sleep(1)
+            gevent.sleep(1)  # time.sleep would stop the whole server
     
     return Response(publish_progress(), mimetype="text/event-stream")
 
@@ -151,7 +161,7 @@ def upload_file():
             'updated_at': time.time()
         }
         
-        Thread(target=upload_file_to_printer, args=(task_id, printer_id, filepath), daemon=True).start()
+        Thread(target=upload_file_to_printer, args=(task_id, printer_id, filepath, previews_of(printer_id)), daemon=True).start()
         
         return jsonify({
             "success": True, 
@@ -171,51 +181,45 @@ def upload_file():
         return jsonify({"success": False, "error": f"Upload error: {str(e)}"}), 500
 
 
+@routes_bp.route('/camera/<printer_id>/start', methods=['POST'])
+@login_required
+def camera_start(printer_id):
+    """Start the camera and say in words what is wrong if it does not work."""
+    if printer_id not in printers:
+        abort(404)
+    try:
+        open_camera(printer_id)
+    except CameraError as exc:
+        return jsonify({"success": False, "error": {"message": str(exc)}}), 409
+    return jsonify({"success": True, "data": None})
+
+
 @routes_bp.route('/camera/<printer_id>/stream')
 @login_required
 def camera_stream(printer_id):
-    """Proxy the camera stream from the printer."""
+    """The camera as a series of JPEGs for an <img>."""
     if printer_id not in printers:
-        logger.error(f"Invalid printer ID for camera stream: {printer_id}")
         abort(404)
-    
-    printer = printers[printer_id]
-    
-    # Check if printer supports camera
-    if not printer.get('supports_camera', False):
-        logger.error(f"Printer {printer_id} does not support camera")
-        abort(404)
-    
-    # Enable camera if it's off
-    if not printer.get('camera_status', False):
-        set_camera_status(printer_id, True)
-    
-    # Get camera config
-    camera_config = printer.get('camera_config', {})
-    camera_url = camera_config.get('camera_url', '/camera/stream')
-    
-    # Proxy the request to the printer
     try:
-        stream_url = f"http://{printer['ip']}:3030{camera_url}"
-        response = requests.get(stream_url, stream=True, timeout=2)
-        
-        if response.status_code != 200:
-            logger.error(f"Failed to get camera stream from printer {printer_id}: {response.status_code}")
-            abort(response.status_code)
-        
-        # Forward the content type
-        content_type = response.headers.get('Content-Type', 'image/jpeg')
-        
-        # Stream the response
-        def generate():
-            for chunk in response.iter_content(chunk_size=1024):
-                yield chunk
-        
-        return Response(generate(), content_type=content_type)
-        
-    except Exception as e:
-        logger.error(f"Error proxying camera stream for printer {printer_id}: {e}")
-        abort(500)
+        camera = open_camera(printer_id)
+    except CameraError as exc:
+        abort(409, str(exc))
+    return Response(pictures(camera), content_type=f"multipart/x-mixed-replace; boundary={BOUNDARY}",
+                    headers={"Cache-Control": "no-store"})
+
+
+@routes_bp.route('/printers/<printer_id>/previews')
+@login_required
+def file_previews(printer_id):
+    """What ChitUI knows about files it sent to this printer."""
+    return jsonify({"success": True, "data": previews_of(printer_id).all()})
+
+
+@routes_bp.route('/printers/<printer_id>/previews/<key>.png')
+@login_required
+def file_preview(printer_id, key):
+    path = previews_of(printer_id).picture(key)
+    return send_file(path, max_age=86400) if path else abort(404)
 
 
 @routes_bp.route('/static/<path:filename>')

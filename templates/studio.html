@@ -1,0 +1,227 @@
+{% extends "base.html" %}
+{% block title %}Studio - ChitUI{% endblock %}
+{% block body_class %}studio-page{% endblock %}
+{% block main_class %}studio{% endblock %}
+
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/studio.css') }}">
+<script type="importmap">{"imports": {"three": "{{ url_for('static', filename='vendor/three/three.module.min.js') }}"}}</script>
+{% endblock %}
+
+{% block content %}
+<h1 class="visually-hidden">Studio</h1>
+
+<div class="work">
+  <ol class="steps" aria-label="From idea to print">
+    <li><button type="button" data-step="get"><span>1</span>Model</button></li>
+    <li><button type="button" data-step="prepare"><span>2</span>Prepare</button></li>
+    <li><button type="button" data-step="slice"><span>3</span>Slice</button></li>
+    <li><button type="button" data-step="print"><span>4</span>Print</button></li>
+  </ol>
+
+  {# ── 1. Get a model ─────────────────────────────────── #}
+  <section class="panel" data-panel="get" aria-label="Get a model">
+    <div class="choice" role="group" aria-label="Where the model comes from">
+      <button type="button" data-way="image" aria-pressed="true">From a picture</button>
+      <button type="button" data-way="find" aria-pressed="false">Find online</button>
+      <button type="button" data-way="file" aria-pressed="false">From a file</button>
+    </div>
+
+    <form id="imageForm" data-way-panel="image">
+      <label class="drop" id="imageDrop">
+        <input type="file" name="image" id="imageInput" accept="image/png,image/jpeg,image/webp" class="visually-hidden">
+        <img id="imagePreview" alt="Your picture" hidden>
+        <span id="imageHint"><strong>Choose a picture</strong> or drop one here</span>
+      </label>
+
+      <fieldset class="kinds">
+        <legend class="form-label">Turn it into</legend>
+        <label class="kind"><input type="radio" name="engine" value="figure" checked>
+          <span><strong>A 3D object</strong> AI sculpts the whole shape, back included. Best with one clear subject.</span></label>
+        <label class="kind"><input type="radio" name="engine" value="relief">
+          <span><strong>A relief</strong> A raised plaque or a lithophane. Ready in seconds.</span></label>
+      </fieldset>
+
+      <div data-for-engine="figure">
+        <div id="setupNeeded" class="notice notice-warning mb-3" hidden></div>
+        <div class="pair">
+          <div><label class="form-label" for="figureHeight">Height (mm)</label>
+            <input class="form-control" type="number" id="figureHeight" name="height" value="60" min="5" max="300" required></div>
+          <div><label class="form-label" for="figureDetail">Detail</label>
+            <select class="form-select" id="figureDetail" name="detail">
+              <option value="draft">Draft</option><option value="standard" selected>Standard</option><option value="fine">Fine</option>
+            </select></div>
+        </div>
+      </div>
+      <div data-for-engine="relief" hidden>
+        <div class="pair">
+          <div><label class="form-label" for="reliefWidth">Width (mm)</label>
+            <input class="form-control" type="number" id="reliefWidth" name="width" value="60" min="10" max="300" required></div>
+          <div><label class="form-label" for="reliefDepth">Depth (mm)</label>
+            <input class="form-control" type="number" id="reliefDepth" name="depth" value="3" min="0.4" max="20" step="0.1" required></div>
+        </div>
+        <div class="form-check mt-3">
+          <input class="form-check-input" type="checkbox" id="lithophane" name="lithophane" value="true">
+          <label class="form-check-label" for="lithophane">Lithophane: dark areas become thick, to be lit from behind</label>
+        </div>
+      </div>
+      <button type="submit" class="btn btn-primary btn-lg w-100 mt-4" id="btnGenerate" disabled>Make 3D model</button>
+      <p class="hint mt-3" id="licenceNote"></p>
+    </form>
+
+    <div data-way-panel="find" hidden>
+      <form id="findForm" role="search">
+        <label class="form-label" for="findText">Search for</label>
+        <div class="search">
+          <input class="form-control" type="search" id="findText" minlength="2" maxlength="100" required placeholder="mammoth, chess knight, planter">
+          <button type="submit" class="btn btn-primary" id="btnFind">Search</button>
+        </div>
+        <fieldset class="sites" id="sites"><legend class="form-label">On</legend></fieldset>
+      </form>
+      <div id="siteNote"></div>
+      <div id="results" class="results"></div>
+    </div>
+
+    <div data-way-panel="file" hidden>
+      <label class="drop" id="fileDrop">
+        <input type="file" id="fileInput" accept=".stl,.obj,.3mf,.glb,.ply,.zip" class="visually-hidden">
+        <span><strong>Choose a model file</strong> or drop one anywhere on this page</span>
+      </label>
+      <p class="hint mt-3">STL, OBJ, 3MF, GLB, PLY, or a ZIP containing one of them.</p>
+    </div>
+  </section>
+
+  {# ── 2. Prepare ─────────────────────────────────────── #}
+  <section class="panel" data-panel="prepare" aria-label="Prepare" hidden>
+    <h2 id="modelName"></h2>
+    <p class="hint" id="modelOrigin"></p>
+    <figure class="source" id="modelSource" hidden><img alt="The picture this model was made from"><figcaption class="hint">Made from this picture</figcaption></figure>
+    <dl class="facts" id="modelFacts"></dl>
+    <div id="modelIssues" class="issues"></div>
+
+    <form id="shapeForm">
+      <label class="form-label" for="shapeHeight">Height (mm)</label>
+      <div class="search mb-3">
+        <input class="form-control" type="number" id="shapeHeight" min="1" max="400" step="0.1" required>
+        <button type="submit" class="btn btn-quiet">Resize</button>
+      </div>
+    </form>
+    <div class="form-label">Turn by 90°</div>
+    <div class="turns">
+      <button type="button" class="btn btn-quiet" data-turn="x">Tip forward</button>
+      <button type="button" class="btn btn-quiet" data-turn="y">Tip sideways</button>
+      <button type="button" class="btn btn-quiet" data-turn="z">Spin</button>
+    </div>
+    <div class="supports">
+      <div class="form-check form-switch">
+        <input class="form-check-input" type="checkbox" role="switch" id="supports">
+        <label class="form-check-label" for="supports">Add supports</label>
+      </div>
+      <p class="hint">Lifts the model 5 mm and holds up every underside that would hang in the air.</p>
+    </div>
+    <button type="button" class="btn btn-primary btn-lg w-100" data-go="slice">Continue to slicing</button>
+    <div class="after">
+      <a class="btn btn-quiet" id="downloadStl" download>Download STL</a>
+      <button type="button" class="btn btn-quiet" id="btnDelete">Delete</button>
+    </div>
+  </section>
+
+  {# ── 3. Slice ───────────────────────────────────────── #}
+  <section class="panel" data-panel="slice" aria-label="Slice" hidden>
+    <form id="sliceForm">
+      <div class="mb-3">
+        <label class="form-label" for="profile">Printer</label>
+        <select class="form-select" id="profile" name="profile" required aria-describedby="profileMatch"></select>
+        <div class="hint mt-1" id="profileMatch"></div>
+      </div>
+      <div class="pair mb-3">
+        <div><label class="form-label" for="layerHeight">Layer height (mm)</label>
+          <input class="form-control" type="number" id="layerHeight" name="layer_height" value="0.05" min="0.01" max="0.2" step="0.01" required></div>
+        <div><label class="form-label" for="exposure">Exposure (s)</label>
+          <input class="form-control" type="number" id="exposure" name="exposure" value="2.5" min="0.5" max="60" step="0.1" required></div>
+      </div>
+      <div class="pair mb-3">
+        <div><label class="form-label" for="bottomLayers">Bottom layers</label>
+          <input class="form-control" type="number" id="bottomLayers" name="bottom_layers" value="5" min="1" max="30" required></div>
+        <div><label class="form-label" for="bottomExposure">Bottom exposure (s)</label>
+          <input class="form-control" type="number" id="bottomExposure" name="bottom_exposure" value="30" min="1" max="200" step="1" required></div>
+      </div>
+      <div class="pair mb-3">
+        <div><label class="form-label" for="copies">Copies</label>
+          <input class="form-control" type="number" id="copies" name="copies" value="1" min="1" max="60" required></div>
+        <p class="hint mb-0">Placed side by side on the plate.</p>
+      </div>
+      <p class="hint">Take the exposure times from your resin's data sheet. ChitUI remembers them in this browser.</p>
+      <button type="submit" class="btn btn-primary btn-lg w-100" id="btnSlice">Slice</button>
+    </form>
+    <div id="sliceResult" hidden>
+      <h2 class="mt-4 mb-2">Ready to print</h2>
+      <dl class="facts" id="sliceFacts"></dl>
+      <div class="next"><button type="button" class="btn btn-primary btn-lg w-100" data-go="print">Continue to printing</button></div>
+    </div>
+  </section>
+
+  {# ── 4. Print ───────────────────────────────────────── #}
+  <section class="panel" data-panel="print" aria-label="Print" hidden>
+    <form id="sendForm">
+      <label class="form-label" for="printer">Send to</label>
+      <select class="form-select mb-3" id="printer" required></select>
+      <button type="submit" class="btn btn-primary btn-lg w-100" id="btnSend">Send file</button>
+    </form>
+    <div id="noPrinters" class="notice" hidden>No printer is connected. <a href="{{ url_for('routes.index') }}">Find your printer</a>, or download the file and carry it over on a USB stick.</div>
+    <div id="sending" class="mt-4" hidden>
+      <div id="sendingText" role="status"></div>
+      <div class="meter mt-2"><span id="sendingBar"></span></div>
+    </div>
+    <div id="sent" class="mt-4" hidden>
+      <p id="sentText"></p>
+      <button type="button" class="btn btn-primary btn-lg w-100" id="btnPrint">Start printing</button>
+    </div>
+    <div class="after"><a class="btn btn-quiet" id="downloadGoo" download>Download the .goo file</a></div>
+  </section>
+</div>
+
+<div class="stage" id="stage">
+  <div id="viewer" class="viewer" role="img" aria-label="3D view of the model on the build plate"></div>
+  <img id="flatView" class="flat-view" alt="" hidden>
+  <p class="stage-hint" id="stageHint">Your model appears here</p>
+  <div class="stage-tools">
+    <button type="button" class="stage-button" id="btnFrame"><i class="bi bi-fullscreen" aria-hidden="true"></i> Fit</button>
+    <button type="button" class="stage-button" id="btnOverhangs" aria-pressed="false"><i class="bi bi-triangle-half" aria-hidden="true"></i> Overhangs</button>
+  </div>
+
+  <section class="layers" id="layers" aria-label="Layers" hidden>
+    <div class="layer-view">
+      <img id="layerImage" alt="">
+      <div class="layer-zoom" role="group" aria-label="Show">
+        <button type="button" class="stage-button" data-zoom="model" aria-pressed="true">Model</button>
+        <button type="button" class="stage-button" data-zoom="plate" aria-pressed="false">Whole plate</button>
+      </div>
+    </div>
+    <div class="layer-scrub">
+      <svg id="layerProfile" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path/></svg>
+      <input type="range" id="layerSlider" min="1" value="1" aria-labelledby="layerLabel">
+    </div>
+    <div class="layer-bar">
+      <button type="button" class="stage-button" id="btnPlay"><i class="bi bi-play-fill" aria-hidden="true"></i> Play</button>
+      <div><div id="layerLabel">Layer</div><div class="layer-light" id="layerLight"></div></div>
+    </div>
+  </section>
+
+  <div class="busy" id="busy" hidden>
+    <div class="busy-box">
+      <div id="busyText" role="status"></div>
+      <div class="meter"><span id="busyBar"></span></div>
+      <button type="button" class="btn btn-quiet" id="btnCancel">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<section class="shelf" aria-label="Your models">
+  <ul id="library"></ul>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script type="module" src="{{ url_for('static', filename='js/studio.js') }}"></script>
+{% endblock %}
