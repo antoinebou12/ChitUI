@@ -27,6 +27,7 @@ psycopg2-binary==2.9.9  # For PostgreSQL support
 
 # CLI and Console
 typer[all]==0.9.0
+click>=8.1.3,<8.2  # typer 0.9 does not start with newer ones
 rich==13.7.0
 tqdm==4.66.1
 loguru==0.7.2

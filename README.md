@@ -63,21 +63,13 @@ A modern web UI for managing Chitubox SDCP 3.0-compatible resin 3D printers.
    pip install -r requirements.txt
    ```
 
-4. **Initialize the database**:
-   ```bash
-   python main.py init-db
-   ```
-
-5. **Configure settings** (optional):
-   ```bash
-   cp config/default.yaml config/config.yaml
-   # Edit config.yaml with your preferred settings
-   ```
-
-6. **Launch the application**:
+4. **Launch the application**:
    ```bash
    python main.py
    ```
+
+   The database is created at the first start. To use your own settings, copy `config/default.yaml` to
+   `config/config.yaml`, edit it and start with `python main.py --config config/config.yaml`.
 
    By default, ChitUI will be available at `http://localhost:54780` with the default login credentials (admin/admin).
 
@@ -142,14 +134,14 @@ Options:
   -h, --host TEXT        Host to bind the server to
   -p, --port INTEGER     Port to bind the server to
   -d, --debug            Enable debug mode
+  --no-auto-backup       Do not back up the database every day
   -l, --log-level TEXT   Log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
   --db, --database TEXT  Database URI (e.g., sqlite:///chitui.db)
   --help                 Show this message and exit.
 
 Commands:
-  backup-db  Backup the database to a file
-  init-db    Initialize or upgrade the database
   run        Run the ChitUI web server (default)
+  db         Back up, restore and upgrade the database (see: python main.py db --help)
 ```
 
 ### Database Management
@@ -177,12 +169,13 @@ ChitUI supports multiple database backends:
 
 Create a database backup:
 ```bash
-python main.py backup-db
+python main.py db backup --desc "before the update"
 ```
 
-Specify a custom backup location:
+List the backups, and restore one by its ID:
 ```bash
-python main.py backup-db --backup-dir /path/to/backups
+python main.py db backups
+python main.py db restore <ID>
 ```
 
 ## 🧊 Studio

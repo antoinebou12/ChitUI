@@ -220,4 +220,7 @@ def run(
         )
 
 if __name__ == "__main__":
+    # Without a command, start the server: `python main.py --port 8080`
+    if not sys.argv[1:] or (sys.argv[1].startswith("-") and sys.argv[1] != "--help"):
+        sys.argv.insert(1, "run")
     app()
