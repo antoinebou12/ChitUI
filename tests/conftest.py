@@ -3,7 +3,7 @@ Browser tests drive a real ChitUI server in Chromium.
 
     pip install -r requirements-dev.txt
     playwright install chromium
-    pytest                      # everything
+    pytest -n 3                 # everything, three tests at a time
     pytest --headed --slowmo 300 tests/test_studio.py    # watch it work
 
 Screenshots of the main screens are saved to test-results/.
@@ -84,15 +84,37 @@ def signed_in(server):
     return [{"name": c.name, "value": c.value, "url": server[0]} for c in session.cookies]
 
 
+# Remembers every text that only a mistake in a script can put on a page, even if it is gone a moment later.
+WATCH = """
+const wrong = /^(null|undefined|NaN|Invalid Date)$|\\[object |\\b(undefined|NaN)\\b/;
+const look = (node) => {
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (wrong.test(node.data.trim()) && !node.parentElement?.closest('script, style, pre')) reportProblem(`shows "${node.data.trim()}"`);
+  } else node.childNodes.forEach(look);
+};
+new MutationObserver((changes) => changes.forEach((c) => { look(c.target); c.addedNodes.forEach(look); }))
+  .observe(document, { childList: true, subtree: true, characterData: true });
+"""
+# Buttons, links and fields that a screen reader could not name.
+NAMELESS = """() => [...document.querySelectorAll('button, a[href], input:not([type=hidden]), select, textarea')]
+  .filter((e) => e.checkVisibility() && !(e.ariaLabel || e.title || e.textContent.trim() || e.labels?.length || e.getAttribute('aria-labelledby')
+    || e.querySelector('img[alt]:not([alt=""])')))
+  .map((e) => `no name: ${e.outerHTML.slice(0, 120)}`)"""
+
+
 @pytest.fixture
 def page(page, signed_in):
-    """A signed-in page. Any script error or failed request to ChitUI fails the test."""
+    """A signed-in page. Script errors, failed requests to ChitUI, stray texts and nameless buttons fail the test."""
     page.context.add_cookies(signed_in)
     problems = []
+    page.expose_function("reportProblem", problems.append)
+    page.add_init_script(WATCH)
     page.on("pageerror", lambda error: problems.append(str(error)))
     page.on("response", lambda r: problems.append(f"{r.status} {r.url}") if r.status >= 500 else None)
     page.set_default_timeout(20_000)
     yield page
+    if page.url.startswith("http"):
+        problems += page.evaluate(NAMELESS)
     assert not problems, problems
 
 

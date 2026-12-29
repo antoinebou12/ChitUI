@@ -9,7 +9,7 @@ const API = '/api/studio';
 const MODEL_FILES = ['stl', 'obj', '3mf', 'glb', 'ply', 'zip'];
 const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-let status;            // engines, sites and printer profiles
+let status;            // engines, generators, sites and printer profiles
 let models = [];
 let model = null;      // the selected one
 let picture = null;    // the chosen image file
@@ -76,8 +76,10 @@ $$('[data-way]').forEach((b) => b.addEventListener('click', () => way(b.dataset.
 
 function way(name) {
   $$('[data-way]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.way === name));
-  $$('[data-way-panel]').forEach((p) => { p.hidden = p.dataset.wayPanel !== name; });
+  $$('[data-way-panel]').forEach((p) => { p.hidden = !p.dataset.wayPanel.split(' ').includes(name); });
+  if (status && (name === 'image' || name === 'words')) drawEngine(); // else it is drawn once loaded
 }
+const currentWay = () => $('[data-way][aria-pressed=true]').dataset.way;
 
 // ── Library ─────────────────────────────────────────────────
 
@@ -142,21 +144,77 @@ $('#btnOverhangs').addEventListener('click', ({ currentTarget: button }) => {
 
 // ── 1. Get a model ──────────────────────────────────────────
 
-const engine = () => $('[name=engine]:checked').value;
+const fromWords = () => currentWay() === 'words';
+const engine = () => (fromWords() ? 'figure' : $('[name=engine]:checked').value);
+const local = () => status.engines.find((e) => e.key === 'figure');
+const maker = () => status.makers.find((m) => m.key === $('#maker').value); // undefined: this computer
+const credits = {}; // what is left with each online generator, once asked
+
+function drawMakers() {
+  const chosen = $('#maker').value || localStorage.getItem('maker')
+    || (local().ready ? 'local' : status.makers.find((m) => m.connected)?.key) || 'local';
+  $('#maker').replaceChildren(
+    el('option', { value: 'local' }, 'This computer'),
+    ...status.makers.map((m) => el('option', { value: m.key }, m.name)));
+  $('#maker').value = chosen;
+}
 
 function drawEngine() {
-  $$('[data-for-engine]').forEach((part) => {
-    part.hidden = part.dataset.forEngine !== engine();
-    $$('input, select', part).forEach((input) => { input.disabled = part.hidden; });
+  $$('[data-for-way]').forEach((part) => { part.hidden = part.dataset.forWay !== currentWay(); });
+  $$('[data-for-engine]').forEach((part) => { part.hidden = part.dataset.forEngine !== engine(); });
+  $$('#imageForm input, #imageForm select, #imageForm textarea').forEach((input) => {
+    input.disabled = Boolean(input.closest('[hidden]:not(#imageForm)'));
   });
-  const info = status.engines.find((e) => e.key === engine());
-  $('#setupNeeded').hidden = info.ready;
-  if (!info.ready) {
-    $('#setupNeeded').replaceChildren('The 3D generator is not installed yet. It needs an NVIDIA card and about 15 GB of disk. Run this in the ChitUI folder, then reload: ',
-      el('code', {}, info.setup));
+  // The model on this computer only understands pictures.
+  $('#maker option[value=local]').disabled = fromWords();
+  if (fromWords() && !maker()) $('#maker').value = (status.makers.find((m) => m.connected) ?? status.makers[0]).key;
+
+  const online = engine() === 'figure' ? maker() : null;
+  const ready = engine() === 'relief' || (online ? online.connected : local().ready);
+  if (engine() === 'figure') drawMaker(online);
+  $('#backupRow').hidden = !online?.connected || fromWords() || !local().ready;
+  $('#licenceNote').textContent = engine() === 'figure' && !online ? local().licence : '';
+  $('#btnGenerate').disabled = !ready || !(fromWords() ? $('#prompt').value.trim().length > 2 : picture);
+}
+
+/** Who makes the model, what it costs, and what leaves this computer. */
+function drawMaker(online) {
+  const note = $('#makerNote');
+  if (!online) {
+    note.replaceChildren(local().ready ? 'Free, and your picture stays here. It takes a few minutes on the graphics card.'
+      : el('div', { class: 'notice notice-warning' }, 'The 3D generator is not installed yet. It needs an NVIDIA card and about 15 GB of disk. Run this in the ChitUI folder, then reload: ',
+        el('code', {}, local().setup)));
+    return;
   }
-  $('#licenceNote').textContent = info.licence ?? '';
-  $('#btnGenerate').disabled = !picture || !info.ready;
+  if (!online.connected) {
+    note.replaceChildren(el('div', { class: 'notice' }, `${online.name} needs your own API key. ${online.note ? `${online.note}. ` : ''}`,
+      status.is_admin ? el('button', { type: 'button', class: 'btn btn-quiet btn-sm d-block mt-2', on: { click: () => askKey(online) } }, `Add ${online.name} key`)
+        : 'Ask an administrator to add it.'));
+    return;
+  }
+  const price = online.credits[$('#figureDetail').value];
+  const left = credits[online.key];
+  note.replaceChildren(`Your ${fromWords() ? 'description' : 'picture'} is sent to ${online.name}. This uses ${price} `,
+    typeof left === 'number' ? `of your ${left.toLocaleString()} credits.` : 'credits.',
+    ...(status.is_admin ? [' ', el('button', { type: 'button', class: 'link', on: { click: () => askKey(online) } }, 'Change key')] : []));
+  if (left === undefined) {
+    credits[online.key] = null; // ask once
+    api(`${API}/makers/${online.key}/credits`).then((found) => { credits[online.key] = found.credits; drawEngine(); }).catch(() => {});
+  }
+}
+
+function askKey(online) {
+  const dialog = $('#keyDialog');
+  const close = (text) => { dialog.close(); if (text) toast(text, 'success'); delete credits[online.key]; drawEngine(); };
+  dialog.replaceChildren(
+    el('h2', { id: 'keyTitle' }, `Connect ${online.name}`),
+    keyForm(online, `Models are paid for with your own ${online.name} account.`, () => close(`${online.name} is connected`),
+      online.connected ? el('button', { type: 'button', class: 'btn btn-quiet', on: { click: guarded(async () => {
+        Object.assign(status, await api(`${API}/keys/${online.key}`, { method: 'DELETE' }));
+        close(`${online.name} key forgotten`);
+      }) } }, 'Forget key') : null,
+      el('button', { type: 'button', class: 'btn btn-quiet', on: { click: () => dialog.close() } }, 'Cancel')));
+  dialog.showModal();
 }
 
 function choosePicture(chosen) {
@@ -171,12 +229,21 @@ function choosePicture(chosen) {
 }
 
 $('#imageInput').addEventListener('change', (e) => choosePicture(e.target.files[0]));
-$$('[name=engine]').forEach((r) => r.addEventListener('change', drawEngine));
+$$('[name=engine], #maker, #figureDetail').forEach((r) => r.addEventListener('change', drawEngine));
+$('#prompt').addEventListener('input', drawEngine);
 $('#imageForm').addEventListener('submit', guarded(async (event) => {
   event.preventDefault();
   const form = new FormData(event.target);
-  form.set('image', picture, picture.name);
-  keep(await run('/generate', { form }, 'Sending the picture'), 'prepare');
+  form.set('engine', engine());
+  if (!fromWords()) form.set('image', picture, picture.name);
+  if (engine() === 'figure') {
+    form.set('backup', $('#backup').checked);
+    localStorage.setItem('maker', $('#maker').value);
+    delete credits[$('#maker').value];
+  }
+  const made = await run('/generate', { form }, fromWords() ? 'Sending the description' : 'Sending the picture');
+  if (made?.origin.note) toast(made.origin.note);
+  keep(made, 'prepare');
 }));
 
 async function addFile(chosen) {
@@ -220,34 +287,43 @@ function drawSite() {
   const note = [];
   if (s.kind === 'link') note.push(el('p', { class: 'hint' }, `${s.name} has no public search for other apps. ChitUI opens your search on their site. Download the model there, then drop the file onto this page.`));
   else if (s.note) note.push(el('p', { class: 'hint' }, `${s.note}.`));
-  if (s.fields.length && !s.connected) note.push(keyForm(s));
+  if (s.fields.length && !s.connected) {
+    const purpose = s.kind === 'open' ? `Searching works now. To import directly, connect your ${s.name} account.` : `${s.name} needs your own API key.`;
+    note.push(status.is_admin ? el('div', { class: 'notice' }, keyForm(s, purpose, () => { toast(`${s.name} is connected`, 'success'); drawSites(); }))
+      : el('p', { class: 'notice' }, `${purpose} Ask an administrator to add it.`));
+  }
   if (s.connected && status.is_admin) {
     note.push(el('button', { type: 'button', class: 'btn btn-quiet btn-sm', on: { click: guarded(async () => {
-      status.sources = await api(`${API}/keys/${s.key}`, { method: 'DELETE' });
+      Object.assign(status, await api(`${API}/keys/${s.key}`, { method: 'DELETE' }));
       drawSites();
     }) } }, `Forget the ${s.name} key`));
   }
   $('#siteNote').replaceChildren(...note);
 }
 
+const FIELD = { username: 'Username', secret_id: 'SecretId', secret_key: 'SecretKey' };
+
 /** Keys go to the server once and are never sent back to a browser. */
-function keyForm(s) {
-  const purpose = s.kind === 'open' ? `Searching works now. To import directly, connect your ${s.name} account.` : `${s.name} needs your own API key.`;
-  if (!status.is_admin) return el('p', { class: 'notice' }, `${purpose} Ask an administrator to add it.`);
+function keyForm(s, purpose, saved, ...others) {
   const url = safeUrl(s.key_url);
-  return el('form', { class: 'notice', id: 'keyForm', on: { submit: guarded(async (event) => {
+  const problem = el('p', { class: 'reason mb-2', role: 'alert' });
+  const button = el('button', { type: 'submit', class: 'btn btn-primary' }, 'Save key');
+  return el('form', { id: 'keyForm', on: { submit: async (event) => {
     event.preventDefault();
     const json = Object.fromEntries(new FormData(event.target));
-    status.sources = await api(`${API}/keys/${s.key}`, { method: 'PUT', json });
-    toast(`${s.name} is connected`, 'success');
-    drawSites();
-  }) } },
-  el('p', { class: 'mb-2' }, `${purpose} `, url ? el('a', { href: url, target: '_blank', rel: 'noopener' }, `Get one from ${s.name}`) : null),
+    problem.textContent = '';
+    button.disabled = true;
+    try {
+      Object.assign(status, await api(`${API}/keys/${s.key}`, { method: 'PUT', json }));
+      saved();
+    } catch (error) { problem.textContent = error.message; } finally { button.disabled = false; }
+  } } },
+  el('p', { class: 'mb-2' }, `${purpose} `, url ? el('a', { href: url, target: '_blank', rel: 'noopener' }, `Get a key from ${s.name}`) : null),
   ...s.fields.map((f) => el('input', {
     class: 'form-control mb-2', name: f, required: true, autocomplete: 'off', type: f === 'username' ? 'text' : 'password',
-    'aria-label': f === 'username' ? 'Username' : 'API key', placeholder: f === 'username' ? 'Username' : 'API key',
+    'aria-label': FIELD[f] ?? 'API key', placeholder: FIELD[f] ?? 'API key',
   })),
-  el('button', { type: 'submit', class: 'btn btn-quiet' }, 'Save key'));
+  problem, el('div', { class: others.length ? 'confirm-actions mt-3' : null }, others, button));
 }
 
 $('#findForm').addEventListener('submit', guarded(async (event) => {
@@ -298,7 +374,9 @@ const facts = (box, rows) => $(box).replaceChildren(...rows.filter(([, v]) => v)
 function drawModel() {
   const { report, origin } = model;
   $('#modelName').textContent = model.name;
-  const from = { upload: 'Imported from a file', generated: origin.engine === 'relief' ? 'Relief made from a picture' : 'Made from a picture by AI' }[origin.type];
+  const made = origin.engine === 'relief' ? 'Relief made from a picture'
+    : `Made from ${origin.prompt ? `“${origin.prompt}”` : 'a picture'} by ${origin.maker ?? 'AI'}${origin.note ? `. ${origin.note}` : ''}`;
+  const from = { upload: 'Imported from a file', generated: made }[origin.type];
   const url = safeUrl(origin.url);
   $('#modelOrigin').replaceChildren(from ?? '', ...(origin.type === 'site'
     ? [url ? el('a', { href: url, target: '_blank', rel: 'noopener' }, `From ${origin.site}`) : `From ${origin.site}`, origin.creator ? ` by ${origin.creator}` : '', origin.licence ? `. Licence: ${origin.licence}` : '']
@@ -556,9 +634,10 @@ $('#sendForm').addEventListener('submit', guarded(async (event) => {
       await wait(400);
       state = await api(`${API}/uploads/${task}`);
       $('#sendingBar').style.width = `${state.progress}%`;
-    } while (!['complete', 'error'].includes(state.status));
+      if (state.status === 'checking') $('#sendingText').textContent = `${printers[printer].name} is checking the file`;
+    } while (!['complete', 'error', 'cancelled'].includes(state.status));
     if (model?.id !== sending) return;
-    if (state.status === 'error') throw new Error(`The printer did not accept the file: ${state.message}`);
+    if (state.status !== 'complete') throw new Error(state.message);
     sent = { printer, filename };
     $('#sending').hidden = true;
     $('#sentText').textContent = `${filename} is on ${printers[printer].name}.`;
@@ -600,6 +679,7 @@ guarded(async () => {
   }
   [status, models, printers] = await Promise.all([api(`${API}/status`), api(`${API}/models`), api('/api/printer/list')]);
   restoreSettings();
+  drawMakers();
   drawEngine();
   drawSites();
   drawLibrary();

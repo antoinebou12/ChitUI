@@ -46,6 +46,7 @@ def create_app(config=None):
     app.config['UPLOAD_FOLDER'] = config.get('upload_folder', 'uploads')
     app.config['MAX_CONTENT_LENGTH'] = config.get('max_upload_size_bytes', 1024**3)
     app.config['DEBUG'] = config.get('debug', False)
+    app.config['HOST'] = config.get('host')
     app.config['DATA_FOLDER'] = config.get('data_folder')  # Studio library; default ./data
 
     # ── FIXED: Ensure we write our app log into the configured log_folder ─────
@@ -68,13 +69,16 @@ def create_app(config=None):
     from app.routes import routes_bp
     from app.auth import auth_bp
     from app.api import api_bp
-    from app.studio.api import studio_bp, access_keys
+    from app.studio.api import studio_bp, access_keys, data_folder
     from app.access import ALLOWED
+    from app import notify
+    from app.mcp_bridge import mcp_bp
 
     app.register_blueprint(routes_bp)
     app.register_blueprint(auth_bp, url_prefix='/auth')
     app.register_blueprint(api_bp, url_prefix='/api')
     app.register_blueprint(studio_bp, url_prefix='/api/studio')
+    app.register_blueprint(mcp_bp)
 
     # ── Swagger UI ─────────────────────────────────────────────────────────
     swagger_bp = get_swaggerui_blueprint(
@@ -95,6 +99,7 @@ def create_app(config=None):
         _create_admin_user(config)
         _load_system_settings(config)
         _schedule_existing_jobs()
+        notify.use_file(data_folder() / "notify.json")
         # Store a single startup timestamp so health/u
         current_app.config.setdefault('_start_time', datetime.utcnow().timestamp())
 

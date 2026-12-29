@@ -13,16 +13,21 @@ from flask_login import current_user, login_required
 from loguru import logger
 from marshmallow import Schema, fields, ValidationError
 
-from app import printers, sched, upload_progress
+from app import notify, printers, sched, upload_progress
+from app.api_docs import describe
 from app.camera import CameraError, open_camera
 from app.models import JobStatus, PrintJob, db
-from app.studio.api import previews_of
+from app.studio.api import offload, previews_of
+from app.transfer import TransferError, cancel_upload, learn, web_address
 from app.printer_manager import (
     answer_to, get_printer_history,
     add_printer_manually,
+    begin_print,
     debug_printer_connection,
-    delete_file,
+    delete_from_printer,
+    order,
     get_printer_files,
+    get_printer_status,
     pause_print,
     rename_printer,
     resume_print,
@@ -49,7 +54,26 @@ class AddPrinterSchema(Schema):
 
 class PrintRequestSchema(Schema):
     filename = fields.String(required=True)
-    queue = fields.Boolean(missing=False)
+    queue = fields.Boolean(missing=False, metadata={"description": (
+        "Start as soon as the current print ends. Only use this if something clears the build plate in between.")})
+
+
+class CameraSchema(Schema):
+    enable = fields.Boolean(required=True)
+
+
+class DeleteSchema(Schema):
+    filename = fields.String(required=True, metadata={"description": "The path as listed by the printer"})
+    folder = fields.Boolean(load_default=False)
+
+
+class RenameSchema(Schema):
+    name = fields.String(required=True)
+
+
+class NotifySchema(Schema):
+    url = fields.String(required=True, metadata={"description": (
+        "An address from ntfy, Discord or Slack, or any other that accepts JSON. Empty to stop.")})
 
 
 class DiagnoseSchema(Schema):
@@ -75,6 +99,11 @@ def make_error(code: str, message: str, http_status: int = 400) -> Any:
     return jsonify({"success": False, "error": {"code": code, "message": message}}), http_status
 
 
+def outcome(problem: str | None, code: str, message: str = "Done") -> Any:
+    """The reply for a function that returns what went wrong, or None."""
+    return make_error(code, problem, 409) if problem else make_success({"message": message})
+
+
 def get_last_log_lines(log_path: str, num_lines: int = 500) -> list[str]:
     """
     Read the last `num_lines` from the given log file.
@@ -88,402 +117,11 @@ def get_last_log_lines(log_path: str, num_lines: int = 500) -> list[str]:
     return lines[-num_lines:]
 
 
-# ─── Swagger JSON ─────────────────────────────────────────────────────────────
+# ─── Description of this API ──────────────────────────────────
 
 @api_bp.route('/swagger.json')
 def swagger_json():
-    return jsonify({
-        "swagger": "2.0",
-        "info": {
-            "title": "ChitUI API",
-            "description": "API for controlling 3D printers with ChitUI",
-            "version": "1.0.0"
-        },
-        "basePath": "/api",
-        "schemes": ["http", "https"],
-        "consumes": ["application/json", "application/x-www-form-urlencoded"],
-        "produces": ["application/json"],
-        "tags": [
-            { "name": "Authentication", "description": "User login/logout" },
-            { "name": "Printers",       "description": "Printer management" },
-            { "name": "PrintJobs",      "description": "Job scheduling" },
-            { "name": "System",         "description": "System info & logs" }
-        ],
-        "paths": {
-            "/auth/login": {
-                "post": {
-                    "tags": ["Authentication"],
-                    "summary": "User login",
-                    "description": "Authenticate with username & password (sets session cookie)",
-                    "consumes": ["application/x-www-form-urlencoded"],
-                    "parameters": [
-                        {
-                            "in": "formData",
-                            "name": "username",
-                            "type": "string",
-                            "required": True,
-                            "description": "Your username"
-                        },
-                        {
-                            "in": "formData",
-                            "name": "password",
-                            "type": "string",
-                            "required": True,
-                            "description": "Your password"
-                        },
-                        {
-                            "in": "formData",
-                            "name": "remember",
-                            "type": "boolean",
-                            "required": False,
-                            "description": "Stay logged in (optional)"
-                        }
-                    ],
-                    "responses": {
-                        "200": { "description": "Login successful" },
-                        "401": { "description": "Invalid credentials" }
-                    }
-                }
-            },
-            "/auth/logout": {
-                "get": {
-                    "tags": ["Authentication"],
-                    "summary": "User logout",
-                    "description": "Clear session and log out",
-                    "responses": {
-                        "302": { "description": "Redirect to login page" }
-                    }
-                }
-            },
-            "/printer/list": {
-                "get": {
-                    "tags": ["Printers"],
-                    "summary": "Get list of printers",
-                    "responses": { "200": { "description": "Success" } }
-                }
-            },
-            "/printer/discover": {
-                "post": {
-                    "tags": ["Printers"],
-                    "summary": "Discover printers",
-                    "responses": { "200": { "description": "Discovery initiated" } }
-                }
-            },
-            "/printer/{id}": {
-                "get": {
-                    "tags": ["Printers"],
-                    "summary": "Get printer details",
-                    "parameters": [
-                        { "name": "id", "in": "path", "required": True, "type": "string" }
-                    ],
-                    "responses": {
-                        "200": { "description": "Printer details" },
-                        "404": { "description": "Not found" }
-                    }
-                }
-            },
-            "/printer/add": {
-                "post": {
-                    "tags": ["Printers"],
-                    "summary": "Add printer manually",
-                    "parameters": [
-                        {
-                            "in": "body", "name": "body", "required": True,
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "name":  { "type": "string" },
-                                    "ip":    { "type": "string" },
-                                    "model": { "type": "string" },
-                                    "brand": { "type": "string" }
-                                },
-                                "required": ["name", "ip"]
-                            }
-                        }
-                    ],
-                    "responses": {
-                        "200": { "description": "Printer added" },
-                        "400": { "description": "Invalid input" },
-                        "500": { "description": "Failed to add" }
-                    }
-                }
-            },
-            "/printer/{id}/files": {
-                "get": {
-                    "tags": ["Printers"],
-                    "summary": "List files",
-                    "parameters": [
-                        { "name": "id", "in": "path",  "required": True,  "type": "string" },
-                        { "name": "path","in": "query", "required": False, "type": "string", "default": "/local" }
-                    ],
-                    "responses": {
-                        "200": { "description": "File list" },
-                        "404": { "description": "Printer not found" }
-                    }
-                }
-            },
-            "/printer/{id}/print": {
-                "post": {
-                    "tags": ["PrintJobs"],
-                    "summary": "Start or queue a print",
-                    "parameters": [
-                        { "name": "id", "in": "path", "required": True, "type": "string" },
-                        {
-                            "in": "body", "name": "body", "required": True,
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "filename": { "type": "string" },
-                                    "queue":    { "type": "boolean", "default": False }
-                                },
-                                "required": ["filename"]
-                            }
-                        }
-                    ],
-                    "responses": {
-                        "200": { "description": "Print started or queued" },
-                        "404": { "description": "Printer or file not found" }
-                    }
-                }
-            },
-            "/printer/{id}/pause": {
-                "post": {
-                    "tags": ["PrintJobs"],
-                    "summary": "Pause print",
-                    "parameters": [
-                        { "name": "id", "in": "path", "required": True, "type": "string" }
-                    ],
-                    "responses": {
-                        "200": { "description": "Paused" },
-                        "404": { "description": "Not found" }
-                    }
-                }
-            },
-            "/printer/{id}/resume": {
-                "post": {
-                    "tags": ["PrintJobs"],
-                    "summary": "Resume print",
-                    "parameters": [
-                        { "name": "id", "in": "path", "required": True, "type": "string" }
-                    ],
-                    "responses": {
-                        "200": { "description": "Resumed" },
-                        "404": { "description": "Not found" }
-                    }
-                }
-            },
-            "/printer/{id}/stop": {
-                "post": {
-                    "tags": ["PrintJobs"],
-                    "summary": "Stop print",
-                    "parameters": [
-                        { "name": "id", "in": "path", "required": True, "type": "string" }
-                    ],
-                    "responses": {
-                        "200": { "description": "Stopped" },
-                        "404": { "description": "Not found" }
-                    }
-                }
-            },
-            "/printer/{id}/camera": {
-                "post": {
-                    "tags": ["Printers"],
-                    "summary": "Enable/disable camera",
-                    "parameters": [
-                        { "name": "id", "in": "path", "required": True, "type": "string" },
-                        {
-                            "in": "body", "name": "body", "required": True,
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "enable": { "type": "boolean" }
-                                },
-                                "required": ["enable"]
-                            }
-                        }
-                    ],
-                    "responses": {
-                        "200": { "description": "Updated" },
-                        "404": { "description": "Not found" }
-                    }
-                }
-            },
-            "/printer/{id}/camera/status": {
-                "get": {
-                    "tags": ["Printers"],
-                    "summary": "Get camera status",
-                    "parameters": [
-                        { "name": "id", "in": "path", "required": True, "type": "string" }
-                    ],
-                    "responses": {
-                        "200": { "description": "Camera status" },
-                        "400": { "description": "Not supported" },
-                        "404": { "description": "Not found" }
-                    }
-                }
-            },
-            "/printer/{id}/delete": {
-                "post": {
-                    "tags": ["Printers"],
-                    "summary": "Delete file",
-                    "parameters": [
-                        { "name": "id", "in": "path", "required": True, "type": "string" },
-                        {
-                            "in": "body", "name": "body", "required": True,
-                            "schema": {
-                                "type": "object",
-                                "properties": { "filename": { "type": "string" } },
-                                "required": ["filename"]
-                            }
-                        }
-                    ],
-                    "responses": {
-                        "200": { "description": "Deleted" },
-                        "404": { "description": "Not found" }
-                    }
-                }
-            },
-            "/printer/{id}/rename": {
-                "post": {
-                    "tags": ["Printers"],
-                    "summary": "Rename printer",
-                    "parameters": [
-                        { "name": "id", "in": "path", "required": True, "type": "string" },
-                        {
-                            "in": "body", "name": "body", "required": True,
-                            "schema": {
-                                "type": "object",
-                                "properties": { "name": { "type": "string" } },
-                                "required": ["name"]
-                            }
-                        }
-                    ],
-                    "responses": {
-                        "200": { "description": "Renamed" },
-                        "404": { "description": "Not found" }
-                    }
-                }
-            },
-            "/printer/diagnostics": {
-                "post": {
-                    "tags": ["System"],
-                    "summary": "Run diagnostics",
-                    "parameters": [
-                        {
-                            "in": "body", "name": "body", "required": True,
-                            "schema": {
-                                "type": "object",
-                                "properties": { "ip": { "type": "string" } },
-                                "required": ["ip"]
-                            }
-                        }
-                    ],
-                    "responses": {
-                        "200": { "description": "Results" },
-                        "400": { "description": "Invalid IP" }
-                    }
-                }
-            },
-            "/camera/{id}/frame": {
-                "get": {
-                    "tags": ["System"],
-                    "summary": "Single camera frame",
-                    "parameters": [
-                        { "name": "id", "in": "path", "required": True, "type": "string" }
-                    ],
-                    "responses": {
-                        "200": { "description": "JPEG" },
-                        "404": { "description": "Not found" }
-                    }
-                }
-            },
-            "/camera/{id}/stream": {
-                "get": {
-                    "tags": ["System"],
-                    "summary": "Camera MJPEG stream",
-                    "parameters": [
-                        { "name": "id", "in": "path", "required": True, "type": "string" }
-                    ],
-                    "responses": {
-                        "200": { "description": "MJPEG" },
-                        "404": { "description": "Not found" }
-                    }
-                }
-            },
-            "/uploads": {
-                "get": {
-                    "tags": ["System"],
-                    "summary": "List uploads",
-                    "responses": { "200": { "description": "Upload tasks" } }
-                }
-            },
-            "/jobs": {
-                "get": {
-                    "tags": ["PrintJobs"],
-                    "summary": "List jobs",
-                    "parameters": [
-                        { "name": "history", "in": "query", "required": False, "type": "boolean" }
-                    ],
-                    "responses": { "200": { "description": "Scheduled jobs" } }
-                },
-                "post": {
-                    "tags": ["PrintJobs"],
-                    "summary": "Create job",
-                    "parameters": [
-                        {
-                            "in": "body", "name": "body", "required": True,
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "printer_id": { "type": "string" },
-                                    "filename":   { "type": "string" },
-                                    "datetime":   { "type": "string" }
-                                },
-                                "required": ["printer_id", "filename", "datetime"]
-                            }
-                        }
-                    ],
-                    "responses": {
-                        "200": { "description": "Job created" },
-                        "400": { "description": "Bad request" }
-                    }
-                }
-            },
-            "/printer/{id}/remove": {
-                "post": {
-                    "tags": ["Printers"],
-                    "summary": "Remove printer",
-                    "parameters": [
-                        { "name": "id", "in": "path", "required": True, "type": "string" }
-                    ],
-                    "responses": {
-                        "200": { "description": "Removed" },
-                        "404": { "description": "Not found" },
-                        "500": { "description": "Failed" }
-                    }
-                }
-            },
-            "/logs": {
-                "get": {
-                    "tags": ["System"],
-                    "summary": "Get last N log lines",
-                    "responses": {
-                        "200": { "description": "Log lines" },
-                        "404": { "description": "No log file" }
-                    }
-                }
-            },
-            "/health": {
-                "get": {
-                    "tags": ["System"],
-                    "summary": "API health & uptime",
-                    "responses": { "200": { "description": "Health info" } }
-                }
-            }
-        }
-    })
-
-
+    return jsonify(describe(current_app))
 
 
 # ─── Endpoints ────────────────────────────────────────────────────────────────
@@ -491,6 +129,7 @@ def swagger_json():
 @api_bp.route("/printer/list")
 @login_required
 def list_printers():
+    """All printers with their state, current print and condition."""
     return make_success({pid: dict(d) for pid, d in printers.items()})
 
 
@@ -507,6 +146,7 @@ def discover_printers():
 @api_bp.route('/printer/<printer_id>')
 @login_required
 def get_printer(printer_id):
+    """One printer."""
     printer = printers.get(printer_id)
     if not printer:
         return make_error("NOT_FOUND", "Printer not found", 404)
@@ -516,6 +156,7 @@ def get_printer(printer_id):
 @api_bp.route("/printer/add", methods=["POST"])
 @login_required
 def add_printer():
+    """Add a printer by its address, when finding it does not work."""
     try:
         payload = AddPrinterSchema().load(request.get_json(force=True))
     except ValidationError as err:
@@ -534,6 +175,11 @@ def add_printer():
 @api_bp.route('/printer/<printer_id>/files')
 @login_required
 def api_get_printer_files(printer_id):
+    """
+    Files on the printer, with what is known about them.
+
+    `?path=` picks the folder: /local (the default), /usb or one inside them.
+    """
     if printer_id not in printers:
         return make_error("NOT_FOUND", "Printer not found", 404)
 
@@ -542,6 +188,9 @@ def api_get_printer_files(printer_id):
     if get_printer_files(printer_id, path):
         answer_to(printer_id, "FILE_LIST", asked)
     # With what ChitUI knows about the files it sent: layers, print time and resin.
+    # Reading that from the files on the printer can take a while; the next call knows more.
+    known = gevent.get_hub().threadpool.spawn(learn, printer_id, path, previews_of(printer_id))
+    known.wait(8)
     known = previews_of(printer_id).all()
     return make_success([
         {**f, "facts": known.get((f.get("name") or f.get("FileName") or "").split("/")[-1])}
@@ -564,6 +213,11 @@ def api_get_printer_history(printer_id):
 @api_bp.route('/printer/<printer_id>/print', methods=['POST'])
 @login_required
 def api_print_file(printer_id):
+    """
+    Start printing a file and wait until the printer agrees.
+
+    This takes up to a minute, as printers stay busy for a while after they received a file.
+    """
     if printer_id not in printers:
         return make_error("NOT_FOUND", "Printer not found", 404)
 
@@ -576,10 +230,7 @@ def api_print_file(printer_id):
         queue_print(printer_id, payload["filename"])
         return make_success({"message": "File queued"})
     else:
-        ok = start_print(printer_id, payload["filename"])
-        if not ok:
-            return make_error("PRINT_FAILED", "Failed to start print", 500)
-        return make_success({"message": "Print started"})
+        return outcome(begin_print(printer_id, payload["filename"]), "PRINT_FAILED", "Print started")
 
 
 @api_bp.route('/printer/<printer_id>/pause', methods=['POST'])
@@ -612,6 +263,55 @@ def api_stop_print(printer_id):
     return make_success()
 
 
+@api_bp.route('/printer/<printer_id>/skip-preheating', methods=['POST'])
+@login_required
+def api_skip_preheating(printer_id):
+    """Start printing before the vat has reached its temperature."""
+    if printer_id not in printers:
+        return make_error("NOT_FOUND", "Printer not found", 404)
+    return outcome(order(printer_id, "SKIP_PREHEATING"), "REFUSED", "Preheating skipped")
+
+
+@api_bp.route('/printer/<printer_id>/stop-feeding', methods=['POST'])
+@login_required
+def api_stop_feeding(printer_id):
+    """Stop the automatic resin feeder."""
+    if printer_id not in printers:
+        return make_error("NOT_FOUND", "Printer not found", 404)
+    return outcome(order(printer_id, "STOP_FEEDING"), "REFUSED", "Resin feeder stopped")
+
+
+@api_bp.route('/printer/<printer_id>/timelapse', methods=['POST'])
+@login_required
+def api_set_timelapse(printer_id):
+    """Let the printer film its prints, or not. Applies from the next print on."""
+    if printer_id not in printers:
+        return make_error("NOT_FOUND", "Printer not found", 404)
+    try:
+        enable = CameraSchema().load(request.get_json(force=True))["enable"]
+    except ValidationError as err:
+        return make_error("INVALID_INPUT", err.messages, 400)
+    problem = order(printer_id, "TIMELAPSE", {"Enable": int(enable)})
+    get_printer_status(printer_id)
+    return outcome(problem, "REFUSED", "Time-lapse setting saved")
+
+
+@api_bp.route('/printer/<printer_id>/download')
+@login_required
+def api_download_file(printer_id):
+    """
+    Get a sliced file back from the printer.
+
+    `?path=` is its path as listed. The reply sends you to the printer itself, so you have to be on its network.
+    """
+    if printer_id not in printers:
+        return make_error("NOT_FOUND", "Printer not found", 404)
+    try:
+        return redirect(web_address(printers[printer_id], request.args.get("path", "")))
+    except TransferError as exc:
+        return make_error("INVALID_INPUT", str(exc))
+
+
 @api_bp.route('/printer/<printer_id>/camera', methods=['POST'])
 @login_required
 def api_set_camera(printer_id):
@@ -629,15 +329,14 @@ def api_set_camera(printer_id):
 @api_bp.route('/printer/<printer_id>/delete', methods=['POST'])
 @login_required
 def api_delete_file(printer_id):
+    """Delete a file or folder and check that it is gone."""
     if printer_id not in printers:
         return make_error("NOT_FOUND", "Printer not found", 404)
-    filename = request.json.get("filename")
-    if not filename:
-        return make_error("INVALID_INPUT", "Filename is required", 400)
-
-    if not delete_file(printer_id, filename):
-        return make_error("DELETE_FAILED", "Failed to delete file", 500)
-    return make_success()
+    try:
+        payload = DeleteSchema().load(request.get_json(force=True))
+    except ValidationError as err:
+        return make_error("INVALID_INPUT", err.messages, 400)
+    return outcome(delete_from_printer(printer_id, payload["filename"], payload["folder"]), "DELETE_FAILED", "Deleted")
 
 
 @api_bp.route('/printer/<printer_id>/rename', methods=['POST'])
@@ -657,6 +356,7 @@ def api_rename_printer(printer_id):
 @api_bp.route('/printer/diagnostics', methods=['POST'])
 @login_required
 def api_diagnostics():
+    """Test the connection to an address step by step."""
     try:
         payload = DiagnoseSchema().load(request.get_json(force=True))
     except ValidationError as err:
@@ -687,12 +387,58 @@ def api_camera_stream(printer_id):
 @api_bp.route("/uploads")
 @login_required
 def api_list_uploads():
+    """Files on their way to a printer."""
     return make_success(upload_progress)
+
+
+@api_bp.route("/uploads/<task_id>/cancel", methods=["POST"])
+@login_required
+def api_cancel_upload(task_id):
+    """Stop sending a file. Once all of it has arrived, it is too late."""
+    return outcome(None if cancel_upload(task_id) else "This file is no longer being sent.", "TOO_LATE", "Cancelled")
+
+
+@api_bp.route("/notifications")
+@login_required
+def get_notifications():
+    """Where messages about finished and failed prints go, without the secret part."""
+    return make_success({"address": notify.shown_address()})
+
+
+@api_bp.route("/notifications", methods=["PUT"])
+@login_required
+def set_notifications():
+    """Choose where messages about finished and failed prints go. Administrators only."""
+    if not current_user.is_admin():
+        return make_error("FORBIDDEN", "Only an administrator can change this.", 403)
+    try:
+        notify.set_address(NotifySchema().load(request.get_json(force=True))["url"].strip())
+    except ValidationError as err:
+        return make_error("INVALID_INPUT", err.messages, 400)
+    except notify.NotifyError as exc:
+        return make_error("INVALID_INPUT", str(exc))
+    return make_success({"address": notify.shown_address()})
+
+
+@api_bp.route("/notifications/test", methods=["POST"])
+@login_required
+def test_notifications():
+    """Send a test message. Administrators only."""
+    if not current_user.is_admin():
+        return make_error("FORBIDDEN", "Only an administrator can do this.", 403)
+    if not notify.address():
+        return make_error("INVALID_INPUT", "Save an address first.")
+    try:
+        offload(notify.send, notify.address(), "test", "", "", "ChitUI can reach you here.")
+    except notify.NotifyError as exc:
+        return make_error("SEND_FAILED", str(exc), 502)
+    return make_success({"message": "Sent"})
 
 
 @api_bp.route("/jobs", methods=["POST"])
 @login_required
 def api_create_job():
+    """Start a print at a set time. Make sure that the build plate is clear by then."""
     try:
         payload = JobCreateSchema().load(request.get_json(force=True))
     except ValidationError as err:
@@ -726,6 +472,7 @@ def api_create_job():
 @api_bp.route("/jobs")
 @login_required
 def api_list_jobs():
+    """Scheduled prints. `?history=true` includes past ones."""
     history = request.args.get("history", "false").lower() == "true"
     q = PrintJob.query
     if not history:
@@ -774,6 +521,7 @@ def api_get_logs():
 
 @api_bp.route("/health")
 def api_health():
+    """Whether ChitUI runs, for how long, and how many printers it knows."""
     start = current_app.config.get('_start_time', time.time())
     uptime = round(time.time() - start)
     return make_success({

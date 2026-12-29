@@ -22,19 +22,26 @@
   {# ── 1. Get a model ─────────────────────────────────── #}
   <section class="panel" data-panel="get" aria-label="Get a model">
     <div class="choice" role="group" aria-label="Where the model comes from">
-      <button type="button" data-way="image" aria-pressed="true">From a picture</button>
+      <button type="button" data-way="image" aria-pressed="true">Picture</button>
+      <button type="button" data-way="words" aria-pressed="false">Words</button>
       <button type="button" data-way="find" aria-pressed="false">Find online</button>
-      <button type="button" data-way="file" aria-pressed="false">From a file</button>
+      <button type="button" data-way="file" aria-pressed="false">File</button>
     </div>
 
-    <form id="imageForm" data-way-panel="image">
-      <label class="drop" id="imageDrop">
+    <form id="imageForm" data-way-panel="image words">
+      <div data-for-way="words" class="mb-3" hidden>
+        <label class="form-label" for="prompt">Describe the model</label>
+        <textarea class="form-control" id="prompt" name="prompt" rows="4" minlength="3" maxlength="800" required
+                  placeholder="A sleeping dragon curled around a small tower, thick legs, flat base"></textarea>
+        <p class="hint mt-1">Ask for thick parts and a flat base. They print more reliably.</p>
+      </div>
+      <label class="drop" id="imageDrop" data-for-way="image">
         <input type="file" name="image" id="imageInput" accept="image/png,image/jpeg,image/webp" class="visually-hidden">
         <img id="imagePreview" alt="Your picture" hidden>
         <span id="imageHint"><strong>Choose a picture</strong> or drop one here</span>
       </label>
 
-      <fieldset class="kinds">
+      <fieldset class="kinds" data-for-way="image">
         <legend class="form-label">Turn it into</legend>
         <label class="kind"><input type="radio" name="engine" value="figure" checked>
           <span><strong>A 3D object</strong> AI sculpts the whole shape, back included. Best with one clear subject.</span></label>
@@ -43,8 +50,14 @@
       </fieldset>
 
       <div data-for-engine="figure">
-        <div id="setupNeeded" class="notice notice-warning mb-3" hidden></div>
-        <div class="pair">
+        <label class="form-label" for="maker">Made by</label>
+        <select class="form-select" id="maker" name="maker" aria-describedby="makerNote"></select>
+        <div id="makerNote" class="maker-note"></div>
+        <div class="form-check" id="backupRow" hidden>
+          <input class="form-check-input" type="checkbox" id="backup" checked>
+          <label class="form-check-label" for="backup">If that fails, make it on this computer</label>
+        </div>
+        <div class="pair mt-3">
           <div><label class="form-label" for="figureHeight">Height (mm)</label>
             <input class="form-control" type="number" id="figureHeight" name="height" value="60" min="5" max="300" required></div>
           <div><label class="form-label" for="figureDetail">Detail</label>
@@ -216,6 +229,8 @@
     </div>
   </div>
 </div>
+
+<dialog id="keyDialog" class="confirm" aria-labelledby="keyTitle"></dialog>
 
 <section class="shelf" aria-label="Your models">
   <ul id="library"></ul>

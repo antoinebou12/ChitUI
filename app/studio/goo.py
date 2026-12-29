@@ -194,23 +194,37 @@ def write_layer(out: BinaryIO, index: int, settings: PrintSettings, data: bytes)
     out.write(bytes([~sum(data) & 0xFF]) + DELIMITER)
 
 
-class GooReader:
+class GooHead:
+    """What the first HEADER_SIZE bytes of a .goo file say: everything but the layers."""
+
+    def __init__(self, raw: bytes):
+        if len(raw) != HEADER_SIZE or raw[:12] != VERSION + MAGIC:
+            raise GooError("Not a V3.0 .goo file")
+        body = _BODY.unpack(raw[-_BODY.size:])
+        self.layers, self.width_px, self.height_px, self.mirror_x, self.mirror_y = body[:5]
+        self.width_mm, self.depth_mm, self.height_mm = body[5:8]
+        self.layer_height, self.exposure = body[8:10]
+        self.print_time, self.volume_mm3 = body[-8:-6]
+        if body[-3] != HEADER_SIZE:
+            raise GooError("Unexpected header size")
+        start = _TEXT.size + 2 * SMALL_PREVIEW**2 + 2
+        self._preview = raw[start:start + 2 * BIG_PREVIEW**2]
+
+    def preview(self) -> Image.Image:
+        """The large preview picture stored in the file."""
+        packed = np.frombuffer(self._preview, ">u2")
+        rgb = np.stack([packed >> 11 << 3, (packed >> 5 & 63) << 2, (packed & 31) << 3], axis=-1)
+        return Image.fromarray(rgb.astype(np.uint8).reshape(BIG_PREVIEW, BIG_PREVIEW, 3))
+
+
+class GooReader(GooHead):
     """Random access to the layers of a .goo file. Raises GooError if malformed."""
 
     def __init__(self, path):
         self.path = path
         self._offsets: list[tuple[int, int]] = []
         with open(path, "rb") as fh:
-            raw = fh.read(HEADER_SIZE)
-            if len(raw) != HEADER_SIZE or raw[:12] != VERSION + MAGIC:
-                raise GooError("Not a V3.0 .goo file")
-            body = _BODY.unpack(raw[-_BODY.size:])
-            self.layers, self.width_px, self.height_px, self.mirror_x, self.mirror_y = body[:5]
-            self.width_mm, self.depth_mm, self.height_mm = body[5:8]
-            self.layer_height, self.exposure = body[8:10]
-            self.print_time, self.volume_mm3 = body[-8:-6]
-            if body[-3] != HEADER_SIZE:
-                raise GooError("Unexpected header size")
+            super().__init__(fh.read(HEADER_SIZE))
             for _ in range(self.layers):
                 fh.seek(_LAYER.size, 1)
                 size, magic = struct.unpack(">IB", fh.read(5))
@@ -222,14 +236,6 @@ class GooReader:
                     raise GooError("Layer delimiter missing")
             if fh.read() != ENDING:
                 raise GooError("File ending missing")
-
-    def preview(self) -> Image.Image:
-        """The large preview picture stored in the file."""
-        with open(self.path, "rb") as fh:
-            fh.seek(_TEXT.size + 2 * SMALL_PREVIEW**2 + 2)
-            packed = np.frombuffer(fh.read(2 * BIG_PREVIEW**2), ">u2")
-        rgb = np.stack([packed >> 11 << 3, (packed >> 5 & 63) << 2, (packed & 31) << 3], axis=-1)
-        return Image.fromarray(rgb.astype(np.uint8).reshape(BIG_PREVIEW, BIG_PREVIEW, 3))
 
     def layer_data(self, index: int) -> bytes:
         offset, size = self._offsets[index]

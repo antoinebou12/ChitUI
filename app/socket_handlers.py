@@ -29,7 +29,7 @@ def register_handlers(socketio):
         
         # Send active uploads
         for task_id, task in upload_progress.items():
-            if task['status'] not in ['complete', 'error'] or task['progress'] < 100:
+            if task['status'] not in ['complete', 'error', 'cancelled']:
                 emit('upload_progress', task)
     
     @socketio.on('disconnect')

@@ -45,6 +45,36 @@ $('#restartServer').addEventListener('click', async () => {
   } catch (error) { toast(error.message, 'error'); }
 });
 
+// ── Messages about prints ───────────────────────────────────
+
+function showAddress({ address }) {
+  $('#notifyTo').textContent = address;
+  $('#notifyState').hidden = !address;
+}
+
+async function notifyWith(url, done) {
+  try {
+    showAddress(await api('/api/notifications', { method: 'PUT', json: { url } }));
+    $('#notifyForm').reset();
+    toast(done, 'success');
+  } catch (error) { toast(error.message, 'error'); }
+}
+
+$('#notifyForm').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const url = $('#notifyUrl').value.trim();
+  if (url) notifyWith(url, 'Address saved');
+});
+$('#notifyStop').addEventListener('click', () => notifyWith('', 'Messages stopped'));
+$('#notifyTest').addEventListener('click', async ({ target }) => {
+  target.disabled = true;
+  try {
+    await api('/api/notifications/test', { method: 'POST' });
+    toast('Test message sent', 'success');
+  } catch (error) { toast(error.message, 'error'); } finally { target.disabled = false; }
+});
+api('/api/notifications').then(showAddress).catch(() => {});
+
 refreshStatus();
 refreshLogs();
 setInterval(refreshStatus, 30_000);

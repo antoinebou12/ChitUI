@@ -22,18 +22,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import requests  # noqa: E402
 import trimesh  # noqa: E402
 
-from app import camera, create_app, printer_manager, socket_handlers  # noqa: E402
-from app.studio import generate, sources  # noqa: E402
+from app import camera, create_app, notify, printer_manager, socket_handlers  # noqa: E402
+from app.studio import generate, providers, sources  # noqa: E402
+from fake_makers import FakeMakers  # noqa: E402
+from mock_printer import HOST  # noqa: E402
 
 # Never broadcast on the real network: "find printers" only asks this computer.
-socket_handlers.discover_printers = lambda timeout=1: printer_manager.discover_printer_by_ip("127.0.0.1", 1)
+socket_handlers.discover_printers = lambda timeout=1: printer_manager.discover_printer_by_ip(HOST, 1)
 
 
 class FakeWeb:
-    """Canned replies for the model sites. Anything else is an error, never a real request."""
+    """Canned replies for the model sites and online generators. Anything else is an error, never a real request."""
     RequestException = requests.RequestException
 
     def request(self, method, url, params=None, **kwargs):
+        if answer := makers.answer(method, url, kwargs):
+            return self._reply(json.dumps(answer[1]), answer[0])
         if url.startswith("https://3d-api.si.edu/"):
             package = "3d_package:test-mammoth"
             row = {"title": "Woolly mammoth <b>skull</b>", "content": {
@@ -48,6 +52,8 @@ class FakeWeb:
         raise requests.ConnectionError(f"Tests may not reach {url}")
 
     def get(self, url, **kwargs):
+        if model := makers.download(url, kwargs):
+            return self._reply(model)
         if url != "https://3d-api.si.edu/content/document/mammoth.zip":
             raise requests.ConnectionError(f"Tests may not reach {url}")
         bundle = io.BytesIO()
@@ -65,7 +71,10 @@ class FakeWeb:
         return reply
 
 
-sources.requests = FakeWeb()
+makers = FakeMakers(folder / "makers.jsonl")
+sources.requests = providers.requests = FakeWeb()
+providers.POLL_S = printer_manager.ASK_AGAIN_S = 0.3
+notify.HISTORY_PATIENCE_S, notify.ASKED_FOR_S = 1, 2
 
 
 def fake_worker(job, command):
@@ -85,7 +94,7 @@ generate.setup_generator.missing = lambda: ["models"] if (folder / "no-generator
 # There is no RTSP camera here: ffmpeg draws a test card, but does everything else as usual.
 real_command = camera.ffmpeg_command
 camera.ffmpeg_command = lambda address: [
-    part for given in real_command(address)
+    part for given in real_command("nothing" if (folder / "no-camera").exists() else address)
     for part in (["-re", "-f", "lavfi", "-i"] if given == "-i" else ["testsrc=size=640x400:rate=8"] if given == address else [given])]
 
 app, socketio = create_app({

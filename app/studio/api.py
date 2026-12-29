@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import re
+import secrets
 import shutil
 import tempfile
 import time
@@ -21,20 +22,20 @@ from werkzeug.utils import secure_filename
 
 from app import printers, upload_progress
 from app.access import AccessKeys
-from app.constants import PRINT_CTRL
 from app.previews import Previews
-from app.printer_manager import answer_to, start_print, upload_file_to_printer
-from app.studio import generate, sources
+from app.printer_manager import begin_print
+from app.studio import generate, providers, sources
 from app.studio import mesh as meshes
 from app.studio.goo import GooError, GooReader, PrintSettings
 from app.studio.jobs import JobRunner
 from app.studio.library import Library, NotFound
 from app.studio.slicing import PROFILES, SliceError, arrange, slice_to_goo
+from app.transfer import upload_file_to_printer
 
 studio_bp = Blueprint("studio", __name__)
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-EXPECTED = (meshes.MeshError, generate.GenerateError, sources.SourceError, SliceError, NotFound)
+EXPECTED = (meshes.MeshError, generate.GenerateError, providers.ProviderError, sources.SourceError, SliceError, NotFound)
 jobs = JobRunner(expected_errors=EXPECTED)
 
 
@@ -76,10 +77,20 @@ def fail(message: str, status: int = 400):
 
 def endpoint(view):
     """Require login and turn expected problems into readable JSON errors."""
+    checked = readable(view)
+
     @wraps(view)
     def wrapped(*args, **kwargs):
         if not current_user.is_authenticated:
             return fail("Your session has ended. Log in again.", 401)
+        return checked(*args, **kwargs)
+    return wrapped
+
+
+def readable(view):
+    """Turn expected problems into readable JSON errors."""
+    @wraps(view)
+    def wrapped(*args, **kwargs):
         try:
             return view(*args, **kwargs)
         except NotFound:
@@ -102,6 +113,10 @@ def number(low, high, default):
 class GenerateSchema(Schema):
     engine = fields.String(required=True, validate=validate.OneOf(["figure", "relief"]))
     name = fields.String(load_default="", validate=validate.Length(max=120))
+    # Nothing leaves this computer unless a request names an online generator.
+    maker = fields.String(load_default="local", validate=validate.OneOf(["local", *providers.PROVIDERS]))
+    backup = fields.Boolean(load_default=True)
+    prompt = fields.String(load_default="", validate=validate.Length(max=providers.MAX_PROMPT))
     height = number(5, 300, 60)
     detail = fields.String(load_default="standard", validate=validate.OneOf(list(generate.DETAIL)))
     seed = fields.Integer(load_default=0, validate=validate.Range(0, 2**31 - 1))
@@ -131,6 +146,11 @@ class SliceSchema(Schema):
     copies = fields.Integer(load_default=1, validate=validate.Range(1, 60))
 
 
+class LinkSchema(Schema):
+    options = fields.Dict(keys=fields.String(), load_default=None, allow_none=True, metadata={"description": (
+        "For a picture: how to turn it into a model, with the fields of /generate. Leave out for a model file.")})
+
+
 class SendSchema(Schema):
     printer_id = fields.String(required=True)
 
@@ -142,12 +162,17 @@ class PrintSchema(Schema):
 
 # ── Status and jobs ─────────────────────────────────────────────────────────
 
+def connections() -> dict:
+    """The model sites and online generators, and which of them have a key."""
+    return {"sources": sources.describe(keys()), "makers": providers.describe(keys())}
+
+
 @studio_bp.route("/status")
 @endpoint
 def status():
     return ok({
         "engines": generate.engines(),
-        "sources": sources.describe(keys()),
+        **connections(),
         "profiles": [{"key": p.key, "name": p.name, "size_mm": [p.width_mm, p.depth_mm, p.height_mm],
                       "resolution": [p.width_px, p.height_px]} for p in PROFILES.values()],
         "is_admin": current_user.is_admin(),
@@ -214,7 +239,11 @@ def _stash(upload, suffix: str) -> Path:
 @studio_bp.route("/models", methods=["POST"])
 @endpoint
 def upload_model():
-    upload = request.files.get("file")
+    """Add a 3D file (`file`) to the library. It is checked and repaired."""
+    return _add_model(request.files.get("file"))
+
+
+def _add_model(upload):
     if not upload or not upload.filename:
         return fail("Choose a model file first.")
     suffix = Path(upload.filename).suffix.lower()
@@ -241,32 +270,84 @@ def upload_model():
 @studio_bp.route("/generate", methods=["POST"])
 @endpoint
 def generate_model():
-    options = GenerateSchema().load(request.form.to_dict())
-    upload = request.files.get("image")
-    if not upload or not upload.filename:
-        return fail("Choose a picture first.")
-    image, shelf = _stash(upload, ".img"), library()
-    try:
-        generate.check_image(image)
-    except generate.GenerateError:
-        shutil.rmtree(image.parent, ignore_errors=True)
-        raise
-    name = options["name"] or Path(upload.filename).stem
+    """A model from a picture (`image`), or from words (`prompt`) with an online generator."""
+    return _generate(request.form.to_dict(), request.files.get("image"))
+
+
+def _generate(form: dict, upload):
+    options = GenerateSchema().load(form)
+    prompt = " ".join(options["prompt"].split())
+    online = options["engine"] == "figure" and options["maker"] != "local"
+    if prompt and not online:
+        return fail("Only an online generator can make a model from words. Choose Meshy, Tripo or Hunyuan3D.")
+    if not prompt and not (upload and upload.filename):
+        return fail("Choose a picture or describe the model first.")
+    provider, shelf, image = providers.connect(options["maker"], keys()) if online else None, library(), None
+    if not prompt:
+        image = _stash(upload, ".img")
+        try:
+            generate.check_image(image)
+        except generate.GenerateError:
+            shutil.rmtree(image.parent, ignore_errors=True)
+            raise
+    name = options["name"] or (prompt[:60] if prompt else Path(upload.filename).stem)
 
     def work(job):
+        origin = {"type": "generated", "engine": options["engine"], **({"prompt": prompt} if prompt else {})}
         try:
-            if options["engine"] == "relief":
+            if provider:
+                mesh, made = generate.make_online(job, provider, image=image, prompt=prompt, **{
+                    k: options[k] for k in ("detail", "seed", "height", "backup")})
+                origin.update(made)
+            elif options["engine"] == "relief":
                 mesh = generate.make_relief(job, image, width=options["width"],
                                             depth=options["depth"], lithophane=options["lithophane"])
             else:
                 mesh = generate.make_figure(job, image, detail=options["detail"],
                                             seed=options["seed"], height=options["height"])
             job.report(0.95, "Saving to the library")
-            return shelf.add(mesh, name, {"type": "generated", "engine": options["engine"]}, image)
+            return shelf.add(mesh, name, origin, image)
         finally:
-            shutil.rmtree(image.parent, ignore_errors=True)
+            if image:
+                shutil.rmtree(image.parent, ignore_errors=True)
 
     return ok(jobs.start("generate", work).to_dict())
+
+
+# ── Files from another computer ─────────────────────────────────────────────
+
+LINK_MINUTES = 10
+_links: dict[str, dict] = {}
+
+
+@studio_bp.route("/upload-link", methods=["POST"])
+@endpoint
+def upload_link():
+    """
+    Get an address that takes one file without signing in.
+
+    An assistant can hand it to a program that has the file but no access key. It works once, for ten minutes.
+    """
+    options = LinkSchema().load(request.get_json(silent=True) or {})["options"]
+    if options is not None:
+        GenerateSchema().load(options)  # better to find a mistake now than when the picture arrives
+    now = time.time()
+    for old in [t for t, link in _links.items() if link["until"] < now]:
+        del _links[old]
+    token = secrets.token_urlsafe(24)
+    _links[token] = {"until": now + 60 * LINK_MINUTES, "options": options}
+    return ok({"path": f"/api/studio/upload-link/{token}", "minutes": LINK_MINUTES})
+
+
+@studio_bp.route("/upload-link/<token>", methods=["POST"])
+@readable
+def upload_by_link(token):
+    """Send the file (`file`) that an upload link was made for. Needs no key."""
+    link = _links.pop(token, None)
+    if not link or link["until"] < time.time():
+        return fail("This link was already used, or it is too old. Ask for a new one.", 404)
+    upload, options = request.files.get("file"), link["options"]
+    return _add_model(upload) if options is None else _generate(options, upload)
 
 
 # ── Prepare ─────────────────────────────────────────────────────────────────
@@ -429,22 +510,13 @@ def print_file():
     printer = printers.get(body["printer_id"])
     if not printer:
         return fail("That printer is not connected.", 404)
-    if printer.get("machine_status") not in (None, "IDLE"):
-        return fail(f"{printer['name']} is busy. Wait until it is idle.")
+    if printer.get("machine_status") == "PRINTING":
+        return fail(f"{printer['name']} is already printing.")
     # Printers list files with their folder; use the name exactly as this one reports it.
     listed = [f.get("name") or f.get("FileName") or "" for f in printer.get("files", {}).get("/local", [])]
     filename = next((n for n in listed if n.rsplit("/", 1)[-1] == body["filename"]), body["filename"])
-
-    asked = time.time()
-    if not start_print(body["printer_id"], filename):
-        return fail(f"{printer['name']} is not connected.")
-    answer = answer_to(body["printer_id"], "START_PRINT", asked, patience=8)
-    if not answer:
-        return fail(f"{printer['name']} did not answer. Check its screen before trying again.")
-    if answer["ack"]:
-        reason = PRINT_CTRL.get(answer["ack"], {}).get("description", f"code {answer['ack']}")
-        return fail(f"{printer['name']} refused to print: {reason}.")
-    return ok({"filename": filename})
+    problem = begin_print(body["printer_id"], filename)
+    return fail(problem) if problem else ok({"filename": filename})
 
 
 # ── Model sites ─────────────────────────────────────────────────────────────
@@ -492,12 +564,21 @@ def import_model():
     return ok(jobs.start("import", work).to_dict())
 
 
+@studio_bp.route("/makers/<key>/credits")
+@endpoint
+def maker_credits(key):
+    if key not in providers.PROVIDERS:
+        return fail("Unknown generator.", 404)
+    return ok({"credits": offload(providers.balance, providers.connect(key, keys()))})
+
+
 @studio_bp.route("/keys/<source>", methods=["PUT", "DELETE"])
 @endpoint
 def set_key(source):
+    """Add, replace or forget the key of a model site or an online generator. Keys are never sent back."""
     if not current_user.is_admin():
         return fail("Only an administrator can change API keys.", 403)
-    info = sources.SOURCES.get(source)
+    info = sources.SOURCES.get(source) or providers.PROVIDERS.get(source)
     if not info or not info.fields:
         return fail("This site does not use an API key.")
     if request.method == "DELETE":
@@ -507,5 +588,7 @@ def set_key(source):
         values = {f: str(body.get(f) or "").strip() for f in info.fields}
         if not all(values.values()):
             return fail("Fill in every field.")
+        if source in providers.PROVIDERS:  # better to find a typing mistake now than while making a model
+            offload(providers.balance, providers.PROVIDERS[source](values))
         keys().set(source, values)
-    return ok(sources.describe(keys()))
+    return ok(connections())

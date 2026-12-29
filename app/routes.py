@@ -16,8 +16,8 @@ from loguru import logger
 from app import printers, upload_progress
 from app.models import User
 from app.camera import BOUNDARY, CameraError, open_camera, pictures
-from app.printer_manager import upload_file_to_printer
-from app.studio.api import previews_of
+from app.studio.api import offload, previews_of
+from app.transfer import learn, upload_file_to_printer
 from app.utils import is_allowed_file, get_config
 
 # Create blueprint - THIS VARIABLE NAME MUST MATCH THE IMPORT IN __init__.py
@@ -90,7 +90,7 @@ def progress():
             current_time = time.time()
             for task_id in list(upload_progress.keys()):
                 task = upload_progress[task_id]
-                if task['status'] in ['complete', 'error'] and current_time - task['updated_at'] > 60:
+                if task['status'] in ['complete', 'error', 'cancelled'] and current_time - task['updated_at'] > 60:
                     del upload_progress[task_id]
                     if task_id in last_progress:
                         del last_progress[task_id]
@@ -211,8 +211,13 @@ def camera_stream(printer_id):
 @routes_bp.route('/printers/<printer_id>/previews')
 @login_required
 def file_previews(printer_id):
-    """What ChitUI knows about files it sent to this printer."""
-    return jsonify({"success": True, "data": previews_of(printer_id).all()})
+    """What ChitUI knows about files on this printer. With `?folder=` it first looks at those it does not know."""
+    if printer_id not in printers:
+        abort(404)
+    previews, folder = previews_of(printer_id), request.args.get('folder')
+    files = offload(learn, printer_id, folder, previews) if folder else previews.all()
+    return jsonify({"success": True, "data": {
+        "files": files, "shared": bool(printers[printer_id].get("shares_files"))}})
 
 
 @routes_bp.route('/printers/<printer_id>/previews/<key>.png')

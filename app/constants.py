@@ -12,6 +12,8 @@ MACHINE_STATUS = {
     2: {"name": "FILE_TRANSFERRING", "description": "File transfer in progress"},
     3: {"name": "EXPOSURE_TESTING", "description": "Exposure test in progress"},
     4: {"name": "DEVICES_TESTING", "description": "Device self‑check in progress"},
+    # Not in the specification: printers report [2, 8] while they check a file they received.
+    8: {"name": "FILE_CHECKING", "description": "File check in progress"},
 }
 
 # Print statuses
@@ -37,6 +39,23 @@ PRINT_ERROR = {
     3: {"name": "INVLAID_RESOLUTION", "description": "Resolution Mismatch"},
     4: {"name": "UNKNOWN_FORMAT", "description": "Format Mismatch"},
     5: {"name": "UNKNOWN_MODEL", "description": "Machine Model Mismatch"},
+}
+
+# Why a printer will not start a print (Ack of START_PRINT), in words for the user
+START_REFUSED = {
+    1: "it is busy", 2: "the file was not found", 3: "the file is damaged", 4: "the file could not be read",
+    5: "the file was sliced for a different screen", 6: "the file format is not recognised",
+    7: "the file is for another printer model",
+}
+
+# Parts that check themselves (DevicesStatus), and what their codes mean when something is wrong.
+# The rotary and X motors are left out: printers without them report them as not connected.
+PARTS = {
+    "TempSensorStatusOfUVLED": ("UV light sensor", {0: "not connected", 2: "gives wrong readings"}),
+    "LCDStatus": ("Screen", {0: "not connected"}),
+    "SgStatus": ("Strain gauge", {0: "not connected", 2: "could not be calibrated"}),
+    "ZMotorStatus": ("Z motor", {0: "not connected"}),
+    "RelaseFilmState": ("Release film", {0: "needs a look"}),  # sic, the protocol spells it this way
 }
 
 # How a print in the history ended

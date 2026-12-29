@@ -4,15 +4,17 @@ A modern web UI for managing Chitubox SDCP 3.0-compatible resin 3D printers.
 
 ## ✨ Features
 
-- **🧊 Studio** - Go from an idea to a sliced file in the browser: import a model, search model sites, or turn a picture into a 3D model with AI that runs on your own computer
+- **🧊 Studio** - Go from an idea to a sliced file in the browser: import a model, search model sites, or let AI make one from a picture or a description
+- **🎨 Your choice of 3D generator** - Free on your own computer, or [Meshy, Tripo or Hunyuan3D](#-studio) with your own API key. If the online one fails, your computer steps in
 - **🔪 Built-in slicer** - Supports, copies, print time and resin use, with a picture of every layer before you print
-- **🤖 Works with AI assistants** - An [MCP server](#-ai-assistants-mcp) lets Claude and others prepare models and watch your printers
+- **🤖 Works with AI assistants** - Give Claude or another assistant ChitUI's address and it can go [from an idea to a print](#-ai-assistants-mcp)
 - **🔍 Smart Discovery** - Automatically detect SDCP-compatible printers on your local network
 - **📊 Real-time Monitoring** - Track print progress, status, and parameters with live updates
-- **📁 File Management** - Files on the printer and its USB drive, with previews, print time and resin for files sent from ChitUI
+- **📁 File Management** - Files on the printer and its USB drive, with folders, downloads, previews, print time and resin
 - **🩺 Condition and history** - Release film wear, screen hours, free storage, and past prints with the reason they failed
 - **📷 Camera Integration** - Live stream from printers with built-in cameras (like Elegoo Saturn 4 Ultra)
-- **🖱️ Remote Control** - Start, pause, resume and stop prints from anywhere on your network
+- **🖱️ Remote Control** - Start, pause, resume and stop prints, or skip warming up, from anywhere on your network
+- **🔔 Messages about prints** - On your phone through [ntfy](https://ntfy.sh), or in Discord, Slack or Home Assistant, when a print finishes, fails or pauses
 - **👥 Multi-user Support** - Role-based authentication with admin and user privileges
 - **🌓 Dark/Light Themes** - Modern, responsive UI with automatic and manual theme switching
 - **📱 Mobile Friendly** - Control your printers from any device with a web browser
@@ -24,6 +26,7 @@ A modern web UI for managing Chitubox SDCP 3.0-compatible resin 3D printers.
 ![Following a print](docs/images/printers.png)
 ![Preparing a model that AI made from a picture](docs/images/studio-prepare.png)
 ![Slicing a model, with the picture of each layer](docs/images/studio-slicing.png)
+![Choosing who makes the 3D model](docs/images/studio-makers.png)
 <img src="docs/images/phone.png" alt="Studio on a phone" width="300">
 
 ## 🚀 Installation
@@ -33,7 +36,8 @@ A modern web UI for managing Chitubox SDCP 3.0-compatible resin 3D printers.
 - Python 3.10 or newer
 - Network access to your SDCP-compatible 3D printers
 - For the camera: a printer with a camera, and [ffmpeg](https://ffmpeg.org/download.html) on the computer that runs ChitUI
-- For AI-made models: an NVIDIA graphics card (see [Studio](#-studio))
+- For AI-made models: an NVIDIA graphics card, or an API key from an online service (see [Studio](#-studio))
+- For AI assistants: [uv](https://docs.astral.sh/uv/getting-started/installation/) (already in the Docker image)
 
 ### Method 1: Standard Installation
 
@@ -191,12 +195,26 @@ Open **Studio** and follow the four steps: Model, Prepare, Slice, Print.
 |------|---------------|
 | A file | STL, OBJ, 3MF, GLB, PLY or ZIP |
 | A picture, as a relief or lithophane | Nothing |
-| A picture, as a full 3D object | The generator below |
+| A picture, as a full 3D object | The free generator below, or an API key |
+| A description in words | An API key |
 | Smithsonian 3D | Nothing |
 | Sketchfab | Searching is free, importing needs your API token |
 | Thingiverse | Your API token |
 | MyMiniFactory, Cults3D | Your API key. Search only, downloads happen on their site |
 | Printables, MakerWorld, Thangs, Nexprint, Creality Cloud | ChitUI opens their search page. They have no public API |
+
+**Online 3D generators**
+
+| Service | Credits per model (draft / standard / fine) | Get a key |
+|---------|---------------------------------------------|-----------|
+| Meshy | 5 / 20 / 25 | [meshy.ai](https://www.meshy.ai/developers/keys), needs a paid plan |
+| Tripo | 30 / 30 / 45 | [tripo3d.ai](https://developers.tripo3d.ai/en/keys) |
+| Hunyuan3D | 15 / 15 / 15 | [Tencent Cloud](https://console.tencentcloud.com/cam/capi), a SecretId and a SecretKey |
+
+In Studio, choose the service under **Made by** and add your key. It is stored on the computer that runs ChitUI and never
+shown again. ChitUI tells you what is sent and how many credits it takes before you start. Credits are what the services
+listed in December 2026. When a service is unreachable or out of credits, your own computer makes the model instead, if the
+generator below is installed.
 
 **Install the 3D generator** (optional, a download of several GB, needs an NVIDIA card):
 
@@ -213,16 +231,30 @@ sheet, and look through the layers before you print.
 
 ## 🤖 AI assistants (MCP)
 
-`chitui_mcp.py` is an [MCP](https://modelcontextprotocol.io) server built with [FastMCP 4](https://gofastmcp.com). It lets an
-assistant find or make models, prepare and slice them, look at layers and the camera, send files and follow prints.
-Starting or stopping a print always asks you first.
+ChitUI is also an [MCP](https://modelcontextprotocol.io) server. An assistant can find or make models, prepare and slice them,
+look at layers and the camera, send files and follow prints. It asks you before it starts or stops a print, deletes a file or
+spends credits.
 
-1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/).
-2. In ChitUI, open **Your account** and choose **Create access key**.
-3. Copy the command for Claude Code, or the settings for Claude Desktop and other apps.
+1. In ChitUI, open **Your account** and choose **Create access key**.
+2. Connect your assistant:
+   - **Claude Code**: run the command that ChitUI shows. It looks like this:
+     ```bash
+     claude mcp add --transport http --scope user chitui http://localhost:54780/mcp --header "Authorization: Bearer <key>"
+     ```
+   - **Claude Desktop**: download the extension from the same page, open it and paste the key.
+   - **Other apps**: use the address `http://<ChitUI>:54780/mcp` and the key as a bearer token.
+3. Try *"Print a small dragon for my desk"* or *"How are my printers doing?"*
+
+The computer that runs ChitUI needs [uv](https://docs.astral.sh/uv/getting-started/installation/), which fetches
+[FastMCP 4](https://gofastmcp.com) the first time. Apps that can only start a program can run `chitui_mcp.py` themselves.
 
 The key acts for your user, but only for printers and Studio. You can replace or remove it on the same page.
 ChitUI uses plain HTTP, so only use the key on a network you trust.
+
+## 🔌 Web API
+
+Everything the pages do is also a web API, described at `/api/swagger.json`. Send an access key as
+`Authorization: Bearer <key>`.
 
 ## ⚙️ Configuration
 
@@ -267,28 +299,25 @@ You can also configure ChitUI using environment variables:
 
 ## 🖨️ Supported Printers
 
-ChitUI is compatible with printers that support the Chitubox SDCP 3.0 protocol, including:
+ChitUI speaks version 3 of ChiTu's SDCP protocol. ChitUI is tested against a pretend printer; the list below comes from the
+protocol's documentation and from projects that use these printers.
 
-### Elegoo Saturn Series
-- Saturn 4 Ultra 16K
-- Saturn 4 Ultra
-- Saturn 4
-- Saturn 3 Ultra
-- Saturn 3
-- Saturn 2
-- Saturn
+| Printer | Works with ChitUI | Files it reads |
+|---------|-------------------|----------------|
+| Elegoo Saturn 4, Saturn 4 Ultra, Saturn 4 Ultra 16K | Yes | `.goo` |
+| Elegoo Mars 5, Mars 5 Ultra | Yes | `.goo` |
+| UniFormation GK3, GK3 Pro | Should work, port 3031 is found by itself | `.ctb`, slice in another program |
+| UniFormation GKtwo | With the community's firmware bridge | `.ctb`, slice in another program |
+| Others with a ChiTu board and SDCP 3 | Should work | Depends on the printer |
+| Elegoo Saturn 2, Saturn 3, Saturn 3 Ultra, Mars 3, Mars 4 Ultra, Jupiter, Jupiter SE | No, they use an older SDCP over MQTT | |
+| Elegoo Jupiter 2 | No, it has its own protocol | |
 
-### Elegoo Mars Series
-- Mars 4 Ultra
-- Mars 4
-- Mars 3 Ultra
-- Mars 3
-- Mars 2
+ChitUI's slicer writes `.goo`. You can still use it for a printer that ChitUI cannot reach: download the file and carry it
+over on a USB drive.
 
-### Other Manufacturers
-- Any printer that supports the SDCP 3.0 protocol
+> **📷 Camera**: works on models with a built-in camera, such as the Saturn 4 Ultra and Mars 5 Ultra.
 
-> **📷 Camera Support**: Live camera streaming is available on models with built-in cameras, such as the Saturn 4 Ultra, Saturn Ultra 16K, and others.
+> **🔓 Security**: SDCP has no password. Anyone on your network can control these printers, with or without ChitUI.
 
 ## 🔍 Troubleshooting
 
@@ -315,7 +344,6 @@ ChitUI is compatible with printers that support the Chitubox SDCP 3.0 protocol, 
 
 - Check the logs in the `logs` directory for more detailed error information
 - File an issue on the GitHub repository if you encounter a bug
-- Join our Discord server for community support
 
 ## 🤝 Contributing
 
@@ -337,11 +365,20 @@ Contributions are welcome! Here's how you can help:
    ```
 3. Run tests:
    ```bash
-   pytest
+   pytest -n 3                                          # three tests at a time
    pytest --headed --slowmo 300 tests/test_studio.py    # watch it work
+   pytest --tracing retain-on-failure                   # record what happened when a test fails
    ```
-   The tests drive a real ChitUI in a browser against a pretend printer on your own computer. They never contact a real
-   printer or the internet. Screenshots are saved to `test-results/`.
+   The tests drive a real ChitUI in a browser against a pretend printer and pretend online services on your own computer.
+   They never contact a real printer or spend credits. Screenshots are saved to `test-results/`. The assistant tests need
+   uv, or `CHITUI_MCP_PYTHON` set to a Python 3.11 or newer that has FastMCP.
+
+## 🙏 Thanks
+
+ChitUI started as [jangrewe/ChitUI](https://github.com/jangrewe/ChitUI). How real printers behave was learned from
+[ChiTu's protocol documentation](https://github.com/cbd-tech/SDCP-Smart-Device-Control-Protocol-V3.0.0),
+[sdcp-saturn-4-ultra](https://github.com/alfiedennen/sdcp-saturn-4-ultra), [cthulhu](https://github.com/nakomis/cthulhu),
+[elegoo-homeassistant](https://github.com/danielcherubini/elegoo-homeassistant) and [UVtools](https://github.com/sn4k3/UVtools).
 
 ## 📜 License
 
@@ -350,8 +387,6 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ## 📧 Contact
 
 - GitHub Issues: [https://github.com/antoinebou12/ChitUI/issues](https://github.com/antoinebou12/ChitUI/issues)
-- Email: your.email@example.com
-- Discord: [Join our server](https://discord.gg/yourlink)
 
 ---
 

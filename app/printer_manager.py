@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import os
 import platform
 import socket
@@ -14,17 +15,17 @@ import uuid
 from collections import defaultdict
 from threading import Lock, Thread
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 import gevent
 import requests
 import websocket
 from loguru import logger
-from tqdm import tqdm
 import threading
 
-from app import printers, websockets, upload_progress
-from app.constants import (CAMERA_ENABLED_MODELS, CMD, MACHINE_STATUS, PRINT_CAUSE, PRINT_STATUS,
-                           PRINTER_ICONS, TASK_STATUS)
+from app import notify, printers, websockets, upload_progress
+from app.constants import (CAMERA_ENABLED_MODELS, CMD, MACHINE_STATUS, PARTS, PRINT_CAUSE, PRINT_STATUS,
+                           PRINTER_ICONS, START_REFUSED, TASK_STATUS)
 
 # Configure logging
 import logging
@@ -53,7 +54,8 @@ UDP_DISCOVERY_PORT = 3000
 UDP_LISTEN_PORT = 54781
 UDP_MSG = b"M99999"
 WS_TIMEOUT = 6
-CHUNK_SIZE = 1048576  # 1MB chunks for file uploads
+STAYS_BUSY_S = 45  # after a transfer, printers refuse to start a print for about 15 seconds
+ASK_AGAIN_S = 3
 SOCKET_TIMEOUT = 2
 DEFAULT_TIMEOUT = 2
 MAX_RETRIES = 2
@@ -245,13 +247,14 @@ def discover_printer_by_ip(ip: str, timeout: float = DEFAULT_TIMEOUT) -> Dict[st
 JOB_FIELDS = ("machine_status", "print_status", "print_progress", "current_file", "remain_time",
               "layer", "total_layers")
 LIVE_FIELDS = JOB_FIELDS + ("status", "files", "acks", "resolution", "build_volume", "camera_status",
-                            "supports_camera", "health", "history")
+                            "supports_camera", "health", "history", "port", "file_types", "network", "parts",
+                            "shares_files", "announce")
 
 # Wear and condition, as named in status and attribute messages
 HEALTH = {
     "TempOfUVLED": "uv_temp", "TempOfUVLEDMax": "uv_temp_max",  # °C
     "ReleaseFilm": "film_used", "ReleaseFilmMax": "film_max",   # layers pulled off the film
-    "PrintScreen": "screen_seconds", "TempOfBox": "box_temp",
+    "PrintScreen": "screen_seconds", "TempOfBox": "box_temp", "TempTargetBox": "box_target",
     "RemainingMemory": "free_bytes", "UsbDiskStatus": "usb", "TimeLapseStatus": "timelapse",
 }
 
@@ -259,6 +262,13 @@ HEALTH = {
 def update_health(printer: Dict[str, Any], message: Dict[str, Any]) -> None:
     printer.setdefault("health", {}).update({
         ours: message[theirs] for theirs, ours in HEALTH.items() if isinstance(message.get(theirs), (int, float))})
+
+
+def faulty_parts(devices: Any) -> Optional[List[str]]:
+    """What the printer's check of its own parts found, or None if it does not say."""
+    if not isinstance(devices, dict) or not any(devices.values()):
+        return None
+    return [f"{name}: {wrong[devices[key]]}" for key, (name, wrong) in PARTS.items() if devices.get(key) in wrong]
 
 
 def add_printer_defaults(pid: str, printer: Dict[str, Any]) -> None:
@@ -450,7 +460,7 @@ def connect_printer(pid: str) -> bool:
                 on_open=lambda *_: _ws_open(pid),
                 on_message=lambda _, msg: _ws_message(pid, msg),
                 on_close=lambda _, c, m: _ws_close(pid, c, m),
-                on_error=lambda _, err: _ws_error(pid, err),
+                on_error=lambda app, err: _ws_error(pid, err, app),
             )
             websockets[pid] = ws
             Thread(target=lambda: ws.run_forever(reconnect=5, ping_interval=60, ping_timeout=30), daemon=True).start()
@@ -471,6 +481,8 @@ def _ws_open(pid: str):
         return
     with printer_lock:
         printers[pid]["status"] = "connected"
+        printers[pid].pop("shares_files", None)
+        printers[pid]["port"] = urlparse(websockets[pid].url).port if pid in websockets else WS_PORTS[0]
         printers[pid]["last_seen"] = time.time()
     
     logger.info(f"WS connected: {printers[pid]['name']}")
@@ -478,7 +490,7 @@ def _ws_open(pid: str):
     # Request initial status and attributes
     _ws_send(pid, "STATUS")
     _ws_send(pid, "ATTRIBUTES")
-    _ws_send(pid, "FILE_LIST", {"Url": "/local"})
+    get_printer_files(pid)
 
 
 def _ws_close(pid: str, code: int, msg: str):
@@ -492,9 +504,13 @@ def _ws_close(pid: str, code: int, msg: str):
     socketio.emit("printers", printers)
 
 
-def _ws_error(pid: str, err: Exception):
+def _ws_error(pid: str, err: Exception, ws: Optional[websocket.WebSocketApp] = None):
     """WebSocket error event handler."""
     logger.error(f"WS error for {pid}: {err}")
+    if ws and isinstance(err, ConnectionRefusedError):
+        # Somebody is home, but not at this door: the next try, a few seconds from now, uses the other port.
+        port = urlparse(ws.url).port
+        ws.url = ws.url.replace(f":{port}/", f":{WS_PORTS[port == WS_PORTS[0]]}/")
 
 
 def _ws_message(pid: str, raw: str):
@@ -551,23 +567,10 @@ def _on_status(pid: str, packet: Dict[str, Any]):
     """Process printer status messages."""
     status = packet.get("Status", {})
     
-    # Parse machine status code
-    current_status = status.get("CurrentStatus")
-    
-    # Normalize current_status to a single integer
-    machine_status_code = 0
-    if current_status is not None:
-        if isinstance(current_status, list):
-            # If it's a list, try to get the first element
-            try:
-                machine_status_code = int(current_status[0]) if current_status else 0
-            except (IndexError, ValueError, TypeError):
-                machine_status_code = 0
-        elif isinstance(current_status, (int, str)):
-            try:
-                machine_status_code = int(current_status)
-            except (ValueError, TypeError):
-                machine_status_code = 0
+    # Several things can go on at once. Printing matters most, then whatever keeps the printer busy.
+    current = status.get("CurrentStatus")
+    codes = {int(c) for c in (current if isinstance(current, list) else [current]) if str(c).isdigit()}
+    machine_status_code = 1 if 1 in codes else max((c for c in codes if c in MACHINE_STATUS), default=0)
     
     # Get machine status name
     machine_status_name = MACHINE_STATUS.get(
@@ -577,10 +580,10 @@ def _on_status(pid: str, packet: Dict[str, Any]):
     
     # Detect finish transition
     finished = False
-    
+
     with printer_lock:
         p = printers[pid]
-        prev = p.get("machine_status")
+        prev, before = p.get("machine_status"), {k: p.get(k) for k in JOB_FIELDS}
         p["machine_status"] = machine_status_name
         update_health(p, status)
         
@@ -626,6 +629,8 @@ def _on_status(pid: str, packet: Dict[str, Any]):
         "health": printers[pid]["health"],
     })
     
+    notify.follow(pid, before)
+
     # Auto-start next in queue after completion
     if finished:
         get_printer_history(pid)
@@ -642,6 +647,10 @@ def _on_attributes(pid: str, packet: Dict[str, Any]):
             "resolution": attrs.get("Resolution"),
             "build_volume": attrs.get("XYZsize"),
             "camera_status": attrs.get("CameraStatus") == 1,
+            "network": {"wlan": "Wi-Fi", "eth": "Cable"}.get(str(attrs.get("NetworkStatus")).strip("'")),
+            "file_types": [str(t).lower().lstrip(".") for t in attrs.get("SupportFileType") or []],
+            "parts": faulty_parts(attrs.get("DevicesStatus")),
+            "firmware": attrs.get("FirmwareVersion") or printers[pid].get("firmware"),
         })
         if attrs.get("CameraStatus") == 1:
             printers[pid]["supports_camera"] = True
@@ -651,7 +660,7 @@ def _on_attributes(pid: str, packet: Dict[str, Any]):
     from app import socketio
     socketio.emit("printer_attributes", {
         "id": pid, "attributes": attrs, "health": printers[pid]["health"],
-        "supports_camera": printers[pid]["supports_camera"]})
+        **{key: printers[pid].get(key) for key in ("supports_camera", "network", "file_types", "parts", "firmware")}})
 
 
 def _on_response(pid: str, packet: Dict[str, Any]):
@@ -675,10 +684,15 @@ def _on_response(pid: str, packet: Dict[str, Any]):
 
     # Process file list response
     if cmd == CMD["FILE_LIST"]:
-        url = response_data.get("Url", "/local")
+        # While a printer checks what it received, it lists the copy as <uuid>_<name>. That is not a file to print yet.
+        listed = response_data["FileList"] = [
+            f for f in response_data.get("FileList") or [] if not UNFINISHED.match((f.get("name") or "").rpartition("/")[2])]
+        # The specification does not include the folder in the answer.
+        names = [f.get("name") or "" for f in listed]
+        url = response_data["Url"] = (response_data.get("Url") or next(
+            (n.rpartition("/")[0] for n in names if "/" in n), printers[pid].get("asked_folder", "/local")))
         with printer_lock:
-            # Fix: Use FileList from response_data
-            printers[pid]["files"][url] = response_data.get("FileList", [])
+            printers[pid]["files"][url] = listed
     
     # Emit response to all clients
     from app import socketio
@@ -694,11 +708,10 @@ def _on_history(pid: str, tasks: List[Dict[str, Any]]):
     def number(value):
         return value if isinstance(value, (int, float)) else 0
 
-    host = f"http://{printers[pid]['ip']}"
+    from app.transfer import on_printer
     history = []
     for task in tasks:
         begin, end = number(task.get("BeginTime")), number(task.get("EndTime"))
-        video = str(task.get("TimeLapseVideoUrl") or "")
         history.append({
             "name": str(task.get("TaskName") or "").split("/")[-1],
             "begin": begin,
@@ -707,15 +720,15 @@ def _on_history(pid: str, tasks: List[Dict[str, Any]]):
             "reason": PRINT_CAUSE.get(task.get("ErrorStatusReason")),
             "layers": number(task.get("AlreadyPrintLayer")),
             "resin_ml": round(number(task.get("CurrentLayerTalVolume")), 1),
-            # Only link to files on the printer itself.
-            "video": video if task.get("TimeLapseVideoStatus") == 1
-            and video.startswith((host + ":", host + "/")) else None,
+            "video": on_printer(task.get("TimeLapseVideoUrl"), printers[pid]) if task.get("TimeLapseVideoStatus") == 1 else None,
+            "picture": on_printer(task.get("Thumbnail"), printers[pid]),
         })
     history.sort(key=lambda t: t["begin"], reverse=True)
     with printer_lock:
         printers[pid]["history"] = history[:30]
     from app import socketio
     socketio.emit("printer_history", {"id": pid, "history": history[:30]})
+    notify.history_arrived(pid)
 
 
 def _on_error(pid: str, packet: Dict[str, Any]):
@@ -726,7 +739,11 @@ def _on_error(pid: str, packet: Dict[str, Any]):
     error_str = error_data.get("ErrorStr") or known.get(str(error_code), f"Error code: {error_code}")
     
     logger.error(f"Printer error ({pid}): {error_str}")
-    
+    if str(error_code) in known and any(
+            t["printer_id"] == pid and t["status"] in ("uploading", "checking") for t in upload_progress.values()):
+        printers[pid]["file_error"] = error_str  # reported once, with the upload it belongs to
+        return
+
     # Emit error to all clients
     from app import socketio
     socketio.emit("printer_error", {
@@ -816,8 +833,12 @@ def answer_to(pid: str, command: str, asked: float, patience: float = 3) -> Opti
     return None
 
 
+UNFINISHED = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}_", re.I)
+
+
 def get_printer_files(pid: str, url: str = "/local") -> bool:
     """Request printer files."""
+    printers[pid]["asked_folder"] = url
     return _ws_send(pid, "FILE_LIST", {"Url": url})
 
 
@@ -836,8 +857,58 @@ def start_print(pid: str, filename: str) -> bool:
     return _ws_send(pid, "START_PRINT", {"Filename": filename, "StartLayer": 0})
 
 
+def begin_print(pid: str, path: str) -> Optional[str]:
+    """
+    Start a print and wait for the printer's answer. Returns what went wrong, in words, or None.
+
+    Only a clear "busy" is asked again. After no answer the print may well have started, so the
+    user has to look.
+    """
+    name, deadline = printers[pid]["name"], time.time() + STAYS_BUSY_S
+    while True:
+        asked = time.time()
+        if not start_print(pid, path):
+            return f"{name} is not connected."
+        answer = answer_to(pid, "START_PRINT", asked, patience=8)
+        if not answer:
+            return f"{name} did not answer. Check its screen before trying again."
+        if not answer["ack"]:
+            return None
+        if answer["ack"] != 1 or printers[pid].get("machine_status") == "PRINTING" or time.time() > deadline:
+            return f"{name} refused to print: {START_REFUSED.get(answer['ack'], 'code ' + str(answer['ack']))}."
+        logger.info(f"{name} is still busy, asking again")
+        gevent.sleep(ASK_AGAIN_S)
+
+
+def order(pid: str, command: str, data: Optional[dict] = None) -> Optional[str]:
+    """Send a command that not every firmware knows. Returns what went wrong, or None."""
+    name, asked = printers[pid]["name"], time.time()
+    if not _ws_send(pid, command, data):
+        return f"{name} is not connected."
+    answer = answer_to(pid, command, asked, patience=6)
+    if not answer:
+        return f"{name} did not answer. Its firmware may not support this."
+    return f"{name} refused (code {answer['ack']})." if answer["ack"] else None
+
+
+def delete_from_printer(pid: str, path: str, folder: bool = False) -> Optional[str]:
+    """Delete a file or folder and make sure it is gone. Returns what went wrong, or None."""
+    name, asked = printers[pid]["name"], time.time()
+    if not _ws_send(pid, "DELETE_FILE", {"FolderList" if folder else "FileList": [path]}):
+        return f"{name} is not connected."
+    if not answer_to(pid, "DELETE_FILE", asked, patience=6):
+        return f"{name} did not answer."
+    # Printers answer "done" even for files that do not exist, so look.
+    asked, parent = time.time(), path.rpartition("/")[0] or "/local"
+    if not get_printer_files(pid, parent) or not answer_to(pid, "FILE_LIST", asked, patience=6):
+        return f"{name} did not confirm that it is gone."
+    left = [f.get("name") or f.get("FileName") for f in printers[pid]["files"].get(parent) or []]
+    return f"{name} did not delete it. It may be in use." if path in left else None
+
+
 def pause_print(pid: str) -> bool:
     """Pause a print job."""
+    printers[pid]["paused_here"] = time.time()
     return _ws_send(pid, "PAUSE_PRINT")
 
 
@@ -875,187 +946,6 @@ def rename_printer(pid: str, new_name: str) -> bool:
 # ============================================================================
 # Upload and diagnostics utilities
 # ----------------------------------------------------------------------------
-
-def upload_file_to_printer(task_id: str, pid: str, filepath: str, previews=None):
-    """
-    Upload a file to the printer.
-    
-    Args:
-        task_id (str): Upload task ID
-        pid (str): Printer ID
-        filepath (str): Path to file
-        previews: Where to remember what the file looks like
-    """
-    if pid not in printers:
-        logger.error(f"Cannot upload file to printer {pid}: not found")
-        update_upload_progress(task_id, 0, "error", f"Printer {pid} not found")
-        return
-
-    printer = printers[pid]
-
-    # Verify file exists
-    if not os.path.exists(filepath):
-        logger.error(f"File not found: {filepath}")
-        update_upload_progress(task_id, 0, "error", "File not found")
-        return
-
-    # Calculate MD5 hash
-    try:
-        md5_hash = hashlib.md5()
-        with open(filepath, "rb") as f:
-            for byte_block in iter(lambda: f.read(4096), b""):
-                md5_hash.update(byte_block)
-    except Exception as e:
-        logger.error(f"Error calculating MD5 hash: {e}")
-        update_upload_progress(task_id, 0, "error", f"File read error: {str(e)}")
-        return
-
-    if previews:
-        previews.remember(filepath)
-
-    file_stats = os.stat(filepath)
-    filename = os.path.basename(filepath)
-
-    # Upload parameters
-    post_data = {
-        'S-File-MD5': md5_hash.hexdigest(),
-        'Check': 1,
-        'Offset': 0,
-        'Uuid': str(uuid.uuid4()),
-        'TotalSize': file_stats.st_size,
-    }
-
-    url = f'http://{printer["ip"]}:3030/uploadFile/upload'
-    num_parts = (int)(file_stats.st_size / CHUNK_SIZE)
-    logger.info(f"Uploading file {filename} to printer {printer['name']} in {num_parts} parts")
-
-    # Update progress
-    update_upload_progress(task_id, 0, "uploading", f"Starting upload to {printer['name']}")
-
-    # Upload parts
-    try:
-        # For Elegoo Saturn Ultra 16K - special handling
-        if "saturnultra16k" in printer.get('model', '').lower() or "saturn" in printer.get('model', '').lower() and "16k" in printer.get('model', '').lower():
-            logger.info(f"Using special upload handling for Saturn Ultra 16K")
-            # Some Elegoo printers need specific headers
-            extra_headers = {
-                'User-Agent': 'Mozilla/5.0',
-                'Accept': '*/*'
-            }
-        else:
-            extra_headers = {}
-
-        with tqdm(total=num_parts, desc=f"Uploading {filename}") as pbar:
-            for i in range(num_parts + 1):
-                offset = i * CHUNK_SIZE
-                progress = round(i / (num_parts + 1) * 100)
-
-                # Update progress
-                update_upload_progress(
-                    task_id, progress, "uploading", f"Uploading part {i}/{num_parts}")
-
-                with open(filepath, 'rb') as f:
-                    f.seek(offset)
-                    file_part = f.read(CHUNK_SIZE)
-
-                    if not upload_file_part(url, post_data, filename, file_part, offset, extra_headers):
-                        logger.error(f"Failed to upload part {i}/{num_parts} of file {filename}")
-                        update_upload_progress(task_id, progress, "error", "Upload failed")
-                        os.remove(filepath)
-                        return
-
-                pbar.update(1)
-
-        # Cleanup
-        os.remove(filepath)
-
-        # Update progress
-        update_upload_progress(task_id, 100, "complete", "Upload complete")
-
-        # Refresh file list
-        get_printer_files(pid, '/local')
-
-        logger.info(f"File {filename} uploaded successfully to printer {printer['name']}")
-
-    except Exception as e:
-        logger.error(f"Error uploading file {filename} to printer {printer['name']}: {e}")
-        update_upload_progress(task_id, 0, "error", str(e))
-
-        # Cleanup
-        if os.path.exists(filepath):
-            os.remove(filepath)
-
-
-def upload_file_part(url: str, post_data: dict, file_name: str, file_part: bytes, offset: int, 
-                   extra_headers: Optional[dict] = None) -> bool:
-    """
-    Upload a part of a file to the printer.
-    
-    Args:
-        url (str): Upload URL
-        post_data (dict): POST data
-        file_name (str): File name
-        file_part (bytes): File part data
-        offset (int): File offset
-        extra_headers (dict, optional): Additional headers
-        
-    Returns:
-        bool: True if successful, False otherwise
-    """
-    try:
-        # Set offset
-        post_data['Offset'] = offset
-
-        # Create multipart form data
-        post_files = {'File': (file_name, file_part)}
-
-        # Set headers
-        headers = {}
-        if extra_headers:
-            headers.update(extra_headers)
-
-        # Send request with retry mechanism
-        max_retries = 3
-        retry_count = 0
-
-        while retry_count < max_retries:
-            try:
-                # Send request
-                response = requests.post(
-                    url, data=post_data, files=post_files, headers=headers, timeout=10)
-                response.raise_for_status()
-
-                # Parse response
-                try:
-                    status = response.json()
-
-                    if status.get('success'):
-                        return True
-                    else:
-                        logger.error(f"Upload failed: {status}")
-                        return False
-                except ValueError:
-                    # Some printers don't return JSON
-                    if response.status_code == 200:
-                        return True
-                    else:
-                        logger.error(
-                            f"Upload failed: Non-JSON response with status {response.status_code}")
-                        return False
-
-            except requests.exceptions.RequestException as e:
-                retry_count += 1
-                logger.warning(f"Upload attempt {retry_count} failed: {e}")
-                if retry_count >= max_retries:
-                    logger.error(f"Upload failed after {max_retries} attempts")
-                    return False
-                # Wait before retrying
-                time.sleep(2)
-
-    except Exception as e:
-        logger.error(f"Error uploading file part: {e}")
-        return False
-
 
 def update_upload_progress(task_id: str, progress: int, status: str, message: str = ""):
     """

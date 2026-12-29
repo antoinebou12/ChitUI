@@ -3,7 +3,10 @@ Live picture from a printer's camera.
 
 SDCP printers answer the "video stream" command with an RTSP address, which no
 browser can play. ffmpeg turns it into JPEGs that an <img> can show. Printers
-usually allow a single stream, so everyone watching a printer shares one.
+allow one or two streams, so everyone watching a printer shares one.
+
+A stream has to be ended politely. One that is cut off keeps its place in the printer until the
+printer is switched off, and after two of those nobody can watch any more.
 """
 from __future__ import annotations
 
@@ -19,11 +22,13 @@ from gevent.lock import BoundedSemaphore
 from loguru import logger
 
 from app import printers
+from app.constants import CMD
 from app.printer_manager import answer_to, set_camera_status
 
 BOUNDARY = "picture"
-PATIENCE_S = 15  # for the first picture, and between pictures
-REFUSED = {1: "Another app is already watching this camera.", 2: "This printer has no camera connected."}
+PATIENCE_S = 20  # for the first picture, and between pictures
+GOODBYE_S = 3
+REFUSED = {1: "Another app is already watching this camera. If not, switch the printer off and on.", 2: "This printer has no camera connected."}
 
 _cameras: dict[str, "Camera"] = {}
 _opening = BoundedSemaphore()
@@ -34,7 +39,8 @@ class CameraError(RuntimeError):
 
 
 def ffmpeg_command(address: str) -> list[str]:
-    return ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", address, "-an",
+    # Printers put wrong times into the stream, hence the clock of this computer.
+    return ["ffmpeg", "-loglevel", "error", "-use_wallclock_as_timestamps", "1", "-i", address, "-an",
             "-vf", "fps=8,scale='min(1280,iw)':-2", "-c:v", "mjpeg", "-q:v", "6", "-f", "image2pipe", "pipe:1"]
 
 
@@ -47,7 +53,7 @@ class Camera:
         self.last = time.time()
         self.process = subprocess.Popen(
             ffmpeg_command(address), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            stdin=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         Thread(target=self._read, daemon=True).start()
 
     def _read(self) -> None:
@@ -65,8 +71,17 @@ class Camera:
     def alive(self) -> bool:
         return self.process.poll() is None and time.time() - self.last < PATIENCE_S
 
+    def _stop(self) -> None:
+        """ "q" makes ffmpeg say goodbye to the printer; killing it would not."""
+        try:
+            self.process.stdin.write(b"q")
+            self.process.stdin.close()
+            self.process.wait(GOODBYE_S)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            self.process.kill()
+
     def close(self) -> None:
-        self.process.kill()
+        Thread(target=self._stop, daemon=True).start()
         if _cameras.get(self.printer_id) is self:
             del _cameras[self.printer_id]
             if self.printer_id in printers:
@@ -86,11 +101,13 @@ def open_camera(printer_id: str) -> Camera:
             return camera
         if camera:
             camera.close()
-        camera = _cameras[printer_id] = Camera(printer_id, _ask_for_address(printer_id))
+        address = _ask_for_address(printer_id)
+        crowded = printers[printer_id]["acks"][str(CMD["VIDEO_STREAM"])]["ack"] == 1
+        camera = _cameras[printer_id] = Camera(printer_id, address)
         while not camera.count:
             if not camera.alive:
                 camera.close()
-                raise CameraError("The camera did not send a picture.")
+                raise CameraError(REFUSED[1] if crowded else "The camera did not send a picture.")
             gevent.sleep(0.1)
         gevent.spawn_later(PATIENCE_S, camera.close_if_unwatched)
         return camera
@@ -106,6 +123,9 @@ def _ask_for_address(printer_id: str) -> str:
     answer = answer_to(printer_id, "VIDEO_STREAM", asked, patience=8)
     if not answer:
         raise CameraError("The printer did not answer.")
+    if answer["ack"] == 1:
+        # "Too many viewers" is often about places that are long free. The stream itself knows better.
+        return f"rtsp://{printer['ip']}:554/video"
     if answer["ack"]:
         raise CameraError(REFUSED.get(answer["ack"], "The printer could not start its camera."))
     return check_address(answer.get("video"), printer["ip"])

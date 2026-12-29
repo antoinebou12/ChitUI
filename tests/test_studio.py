@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 
 def upload(studio, path):
-    studio.get_by_role("button", name="From a file").click()
+    studio.get_by_role("button", name="File", exact=True).click()
     studio.locator("#fileInput").set_input_files(path)
     expect(studio.locator("[data-panel=prepare]")).to_be_visible()
 
@@ -73,7 +73,7 @@ def test_missing_generator_explains_how_to_install_it(page, server):
     flag.touch()
     try:
         page.goto("/studio")
-        expect(page.locator("#setupNeeded")).to_contain_text("python scripts/setup_generator.py")
+        expect(page.locator("#makerNote")).to_contain_text("python scripts/setup_generator.py")
         expect(page.get_by_role("button", name="Make 3D model")).to_be_disabled()
     finally:
         flag.unlink()
@@ -85,7 +85,7 @@ def test_missing_generator_explains_how_to_install_it(page, server):
 ])
 def test_unreadable_files_are_explained(studio, files, name, way, message):
     if way == "file":
-        studio.get_by_role("button", name="From a file").click()
+        studio.get_by_role("button", name="File", exact=True).click()
         studio.locator("#fileInput").set_input_files(files / name)
     else:
         studio.locator("#imageInput").set_input_files(files / name)
@@ -324,9 +324,19 @@ def test_on_a_phone(browser, base_url, signed_in, files, shot):
     page = context.new_page()
     page.goto("/studio")
     page.wait_for_selector("body[data-ready]")
+    fits = lambda: page.evaluate("document.documentElement.scrollWidth <= innerWidth")  # noqa: E731
+    for way in ("Picture", "Find online", "File", "Words"):
+        page.get_by_role("button", name=way, exact=True).click()
+        assert fits(), f"{way} scrolls sideways"
+    shot(page, "8b-phone-words")
+    page.get_by_role("button", name=re.compile("^(Add .+|Change) key$")).click()
+    dialog = page.locator("#keyDialog").bounding_box()
+    assert dialog["x"] >= 0 and dialog["x"] + dialog["width"] <= 390
+    shot(page, "8c-phone-key")
+    page.get_by_role("button", name="Cancel").click()
     upload(page, files / "pawn.stl")
     page.wait_for_selector("#viewer[data-shows]")
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the page scrolls sideways"
+    assert fits(), "the page scrolls sideways"
     shot(page, "8-phone")
     context.close()
 

@@ -6,7 +6,7 @@ from flask_login import login_user, logout_user, login_required, current_user
 from loguru import logger
 import uuid
 from datetime import datetime
-from pathlib import Path
+from app import mcp_bridge
 from app.models import db, User
 from app.studio.api import access_keys
 
@@ -194,7 +194,7 @@ def _account_page(key=None):
     return render_template(
         'account.html', user=current_user, key=key, address=request.host_url.rstrip('/'),
         key_made=access_keys().created(current_user.id),
-        mcp_server=(Path(__file__).resolve().parent.parent / 'chitui_mcp.py').as_posix())
+        mcp_server=mcp_bridge.SCRIPT.as_posix(), mcp_available=mcp_bridge.available())
 
 
 @auth_bp.route('/account/key', methods=['POST'])
@@ -207,5 +207,7 @@ def access_key():
         flash("Access key removed. Assistants that used it are signed out.", "success")
         return redirect(url_for('auth.account'))
     logger.info(f"User '{current_user.username}' made an access key")
+    if mcp_bridge.available():
+        mcp_bridge.warm_up()
     # Shown in this reply only, so it never ends up in an address or in the browser history.
     return _account_page(access_keys().create(current_user.id)), {"Cache-Control": "no-store"}

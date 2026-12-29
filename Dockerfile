@@ -20,6 +20,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Optional: Install netifaces for better network interface detection
 RUN pip install --no-cache-dir netifaces
 
+# For AI assistants: uv runs the MCP server, which needs a newer Python than this image has
+COPY chitui_mcp.py .
+RUN pip install --no-cache-dir uv && uv sync --script chitui_mcp.py \
+    || echo "The MCP server will be set up when an assistant first connects"
+
 # Create necessary directories
 RUN mkdir -p /app/uploads /app/logs /app/config /app/backups /app/data
 

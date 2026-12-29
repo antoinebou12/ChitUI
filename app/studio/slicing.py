@@ -42,6 +42,7 @@ PROFILES = {
         PrinterProfile("saturn3ultra", "Elegoo Saturn 3 Ultra", 11520, 5120, 218.88, 122.88, 260),
         PrinterProfile("saturn3", "Elegoo Saturn 3", 11520, 5120, 218.88, 122.88, 250),
         PrinterProfile("mars5", "Elegoo Mars 5", 4098, 2560, 143.43, 89.6, 150),
+        PrinterProfile("mars5ultra", "Elegoo Mars 5 Ultra", 8520, 4320, 153.36, 77.76, 165),
         PrinterProfile("mars4ultra", "Elegoo Mars 4 Ultra", 8520, 4320, 153.36, 77.76, 165),
         PrinterProfile("mars4", "Elegoo Mars 4", 8520, 4320, 153.36, 77.76, 175),
         PrinterProfile("mars4max", "Elegoo Mars 4 Max", 5760, 3600, 195.84, 122.4, 150),

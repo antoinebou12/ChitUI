@@ -2,8 +2,9 @@
 Turning a picture into a printable mesh.
 
 Two engines:
-  figure  a neural network (Hunyuan3D-2mini) that sculpts a full 3D object. Needs an
-          NVIDIA card and `python scripts/setup_generator.py`. Runs in its own process.
+  figure  a neural network that sculpts a full 3D object: Hunyuan3D-2mini on this computer, which
+          needs an NVIDIA card and `python scripts/setup_generator.py` and runs in its own process,
+          or an online generator (see providers.py), with the local one as its backup.
   relief  a height map: plaques, coins and lithophanes. No GPU, no download, instant.
 """
 from __future__ import annotations
@@ -19,6 +20,7 @@ from loguru import logger
 from PIL import Image, UnidentifiedImageError
 
 from app.studio import mesh as meshes
+from app.studio import providers
 from app.studio.jobs import Cancelled, Job
 from scripts import setup_generator
 
@@ -59,6 +61,23 @@ def make_relief(job: Job, image: Path, *, width: float, depth: float,
     with Image.open(image) as picture:
         job.report(0.4, "Raising the surface")
         return meshes.relief(picture, width_mm=width, depth_mm=depth, lithophane=lithophane)
+
+
+def make_online(job: Job, provider: providers.Provider, *, image: Path | None, prompt: str, detail: str,
+                seed: int, height: float, backup: bool) -> tuple[trimesh.Trimesh, dict]:
+    """A model from an online generator, and who made it: this computer steps in when they cannot."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="chitui-") as folder:
+            mesh = meshes.load(providers.generate(provider, job, Path(folder), image=image, prompt=prompt, detail=detail))
+        return meshes.transform(meshes.y_up_to_z_up(mesh), height=height), {"maker": provider.name}
+    except providers.ProviderError as exc:
+        # The local model works from pictures only.
+        if exc.kind == "declined" or not backup or not image or setup_generator.missing():
+            raise
+        logger.info(f"Falling back to this computer: {exc}")
+        job.report(0.02, f"{exc} Making it on this computer")
+        mesh = make_figure(job, image, detail=detail, seed=seed, height=height)
+        return mesh, {"note": f"{exc} It was made on this computer instead."}
 
 
 def make_figure(job: Job, image: Path, *, detail: str, seed: int, height: float) -> trimesh.Trimesh:

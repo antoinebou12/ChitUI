@@ -1,14 +1,23 @@
 """The printer side: finding one, sending it a model, and following the print."""
+import io
+import json
 import re
 import shutil
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 import requests
+from PIL import Image
 from playwright.sync_api import expect
 from test_studio import slice_model, upload
 
+from app import camera
 from app.camera import CameraError, check_address
-from mock_printer import BOARD
+from app.studio.goo import GooHeader, pack_header
+from app.transfer import TransferError, web_address
+from mock_printer import BOARD, HOST, OTHER_HOST, MockPrinter
 
 
 @pytest.fixture
@@ -19,7 +28,7 @@ def connected(page, printer):
     expect(page.locator("#serverStatus")).to_have_text("Live")
     if not page.locator(".printer-item").count():
         page.get_by_role("button", name="Add by address").click()
-        page.get_by_label("IP address").fill("127.0.0.1")
+        page.get_by_label("IP address").fill(HOST)
         page.get_by_label("Name").fill("Mine")
         page.get_by_role("button", name="Add printer").click()
     item = page.locator(f"[data-printer-id='{BOARD}']")
@@ -99,18 +108,27 @@ def test_condition_warns_before_the_film_wears_out(connected, printer):
     expect(health).to_contain_text("312 hours")
     expect(health).to_contain_text("38 °C")
     expect(health).to_contain_text("5.2 GB")
+    expect(health).to_contain_text("All parts fine")
     expect(health).not_to_contain_text("Replace the film")
     printer.film_used = 57000
     printer.broadcast_status()
     expect(health).to_contain_text("Replace the film soon")
+    printer.devices = {**printer.devices, "SgStatus": 2}
+    printer.broadcast_attributes()
+    expect(health).to_contain_text("Strain gauge: could not be calibrated.")
+    about = connected.locator("#about")
+    for fact in ("Wi-Fi", "V1.2.3", ".goo, .ctb"):
+        expect(about).to_contain_text(fact)
 
 
 def test_past_prints(connected, printer):
     done = {"TaskName": "/local/dragon.goo", "BeginTime": 1790000000, "EndTime": 1790007200, "TaskStatus": 1,
             "AlreadyPrintLayer": 900, "CurrentLayerTalVolume": 31.44, "ErrorStatusReason": 0,
-            "TimeLapseVideoStatus": 1, "TimeLapseVideoUrl": "http://127.0.0.1:3030/video/dragon.mp4"}
+            "TimeLapseVideoStatus": 1, "TimeLapseVideoUrl": f"http://{HOST}:3030/video/dragon.mp4",
+            "Thumbnail": f"http://{HOST}:3030/thumbnail/dragon.bmp"}
     failed = {**done, "TaskName": "/local/castle.goo", "BeginTime": 1790100000, "EndTime": 1790101800, "TaskStatus": 2,
-              "AlreadyPrintLayer": 120, "ErrorStatusReason": 3, "TimeLapseVideoUrl": "https://elsewhere.example/x.mp4"}
+              "AlreadyPrintLayer": 120, "ErrorStatusReason": 3, "TimeLapseVideoUrl": "https://elsewhere.example/x.mp4",
+              "Thumbnail": "http://elsewhere.example/castle.bmp"}
     printer.history = {"a": done, "b": failed}
     connected.reload()
     rows = connected.locator("#history li")
@@ -121,6 +139,8 @@ def test_past_prints(connected, printer):
     expect(rows.nth(1)).to_contain_text("2 h 0 min, 31.4 ml")
     expect(rows.nth(1).get_by_role("link", name="Time-lapse")).to_have_attribute("href", done["TimeLapseVideoUrl"])
     expect(connected.locator("#history")).to_contain_text("1 of the last 2 finished")
+    expect(rows.nth(1).locator("img.preview")).to_have_js_property("naturalWidth", 400)
+    expect(rows.nth(0).locator("img.preview")).to_have_count(0)
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="the camera needs ffmpeg")
@@ -152,10 +172,30 @@ def test_camera_is_shared_and_switched_off_again(connected, printer, browser, ba
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="the camera needs ffmpeg")
-def test_camera_in_use_elsewhere_is_explained(connected, printer):
+def test_camera_in_use_elsewhere(connected, printer, server):
+    """A printer that says its camera is taken often still sends pictures, so that is tried first."""
     printer.camera_answer = 1
+    (server[1] / "no-camera").touch()
     connected.get_by_role("button", name="Show the camera").click()
     expect(connected.locator("#camera")).to_contain_text("Another app is already watching this camera.")
+    (server[1] / "no-camera").unlink()
+    connected.get_by_role("button", name="Try again").click()
+    connected.wait_for_function("document.querySelector('.camera img')?.naturalWidth === 640")
+    connected.get_by_role("button", name="Turn off").click()
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="the camera needs ffmpeg")
+def test_camera_is_ended_politely(monkeypatch):
+    """A killed ffmpeg does not tell the printer, which then keeps the stream reserved for good."""
+    monkeypatch.setattr(camera, "ffmpeg_command", lambda _: [
+        "ffmpeg", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=8", "-f", "mjpeg", "pipe:1"])
+    film = camera.Camera("nobody", "")
+    deadline = time.time() + 20
+    while not film.count and time.time() < deadline:
+        time.sleep(0.05)
+    assert film.count
+    film.close()
+    assert film.process.wait(10) == 0  # killed programs return something else
 
 
 def test_camera_only_opens_streams_on_the_printer():
@@ -183,11 +223,15 @@ def test_from_model_to_print(connected, printer, files, shot):
     slice_model(page, "0.1")
     expect(page.locator("#profileMatch")).to_have_text("Matches Test Saturn, which is connected.")
     page.get_by_role("button", name="Continue to printing").click()
+    printer.connections.clear()
+    printer.busy_after = 2  # printers refuse to start right after an upload; ChitUI asks again
     page.get_by_role("button", name="Send file").click()
     expect(page.locator("#sentText")).to_have_text(re.compile(r"^pawn_\w{6}\.goo is on Test Saturn\.$"))
 
     # What arrived is byte for byte what was sliced, and nothing has started yet.
+    # It came over one connection: real printers take seconds for each new one.
     [(name, body)] = [(n, b) for n, b in printer.files.items() if n.startswith("pawn_")]
+    assert len(printer.connections) == 1
     model = page.url.split("#")[1]
     assert page.request.get(f"/api/studio/models/{model}/file/print.goo").body() == body
     assert not commands(printer, 128)
@@ -201,7 +245,7 @@ def test_from_model_to_print(connected, printer, files, shot):
     page.get_by_role("button", name="Start printing").click()
     dialog.get_by_role("button", name="Start printing").click()
     expect(page.locator("#sentText")).to_contain_text("Test Saturn is printing")
-    assert commands(printer, 128) == [{"Filename": f"/local/{name}", "StartLayer": 0}]
+    assert commands(printer, 128)[-1] == {"Filename": f"/local/{name}", "StartLayer": 0}
 
     # The printers page knows what the file looks like, although printers only report names.
     page.get_by_role("link", name="Follow the print").click()
@@ -235,6 +279,12 @@ def test_following_a_print(connected, printer, shot):
     expect(job).to_be_empty()
 
 
+def sliced_by_another_program(layers=1234):
+    """The start of a .goo file, which holds its preview and settings."""
+    return pack_header(GooHeader(layers=layers, width_px=11520, height_px=5120, width_mm=218.88, depth_mm=122.88,
+                                 height_mm=61.7, print_time=7500, volume_mm3=20500), Image.linear_gradient("L")) + bytes(500)
+
+
 def test_files_on_the_printer(connected, printer, tmp_path):
     name = "<img src=x onerror=alert(1)>.goo"
     printer.files = {name: b"x" * 2048, "keep.goo": b"y"}
@@ -252,10 +302,13 @@ def test_files_on_the_printer(connected, printer, tmp_path):
     expect(connected.locator("#filesList")).to_contain_text("keep.goo")
 
     sliced = tmp_path / "from_disk.goo"
-    sliced.write_bytes(bytes(range(256)) * 9000)  # 2.2 MB: three packets
+    sliced.write_bytes(bytes(range(256)) * 8192)  # exactly two packets, with nothing left for a third
+    printer.checks_for = 2
     connected.locator("#uploadFile").set_input_files(sliced)
-    expect(connected.locator("#filesList")).to_contain_text("from_disk.goo")
-    assert printer.files["from_disk.goo"] == sliced.read_bytes()
+    expect(connected.locator(".sending")).to_contain_text("The printer is checking from_disk.goo")
+    connected.get_by_role("button", name="Printer", exact=True).click()  # lists the files again
+    expect(connected.locator("#filesList li", has_text="from_disk.goo")).to_have_count(1)
+    assert printer.files["from_disk.goo"] == sliced.read_bytes()  # so the unfinished copy was not listed
 
 
 def test_refusals_are_explained(connected, printer, files):
@@ -266,16 +319,22 @@ def test_refusals_are_explained(connected, printer, files):
     slice_model(page, "0.1")
     page.get_by_role("button", name="Continue to printing").click()
 
-    printer.fail_uploads = True
+    printer.full = True
     page.get_by_role("button", name="Send file").click()
-    expect(page.locator(".toast-error")).to_contain_text("did not accept the file")
+    expect(page.locator(".toast-error")).to_contain_text("Its storage may be full")
     expect(page.get_by_role("button", name="Start printing")).to_be_hidden()
 
-    printer.fail_uploads, printer.refuse_print = False, 5
+    # A damaged file is only reported after the last part was accepted.
+    printer.full, printer.damages = False, 1
+    page.get_by_role("button", name="Send file").click()
+    expect(page.locator(".toast-error").last).to_contain_text("The file arrived damaged")
+    expect(page.get_by_role("button", name="Start printing")).to_be_hidden()
+
+    printer.damages, printer.refuse_print = None, 5
     page.get_by_role("button", name="Send file").click()
     page.get_by_role("button", name="Start printing").click()
     page.get_by_role("dialog").get_by_role("button", name="Start printing").click()
-    expect(page.locator(".toast-error").last).to_contain_text("Resolution Mismatch")
+    expect(page.locator(".toast-error").last).to_contain_text("the file was sliced for a different screen")
 
 
 def test_file_for_another_screen_is_not_sent(connected, printer, files):
@@ -318,3 +377,198 @@ def test_people(page, browser, base_url):
     reply = guest.request.put("/api/studio/keys/thingiverse", data={"token": "x"})
     assert reply.status == 403
     guest.close()
+
+
+# ── Habits of real printers ─────────────────────────────────
+
+def test_files_from_other_programs(connected, printer, shot):
+    """Their previews are read from the printer, and nothing else is."""
+    printer.files = {"minis/knight.goo": sliced_by_another_program(), "dragon.goo": sliced_by_another_program(900), "vase.ctb": b"ctb"}
+    printer.fetched.clear()
+    connected.reload()
+    files = connected.locator("#files")
+    dragon = files.locator("li", has_text="dragon.goo")
+    expect(dragon).to_contain_text("2 h 5 min, 20.5 ml, 900 layers")
+    expect(dragon.locator("img.preview")).to_have_js_property("naturalWidth", 290)
+    shot(connected, "10-files")
+    files.get_by_role("button", name="minis", exact=True).click()
+    expect(files.locator("li")).to_have_count(1)
+    expect(files.locator("li")).to_contain_text("1234 layers")
+    link = files.get_by_role("link", name="Download knight.goo")
+    with connected.expect_download() as download:
+        link.click()
+    assert download.value.path().read_bytes() == printer.files["minis/knight.goo"]
+    files.get_by_role("button", name="minis").click()  # back up
+    expect(dragon).to_be_visible()
+    files.get_by_role("button", name="Delete folder minis").click()
+    dialog = connected.get_by_role("dialog")
+    expect(dialog).to_contain_text("The folder and everything in it")
+    dialog.get_by_role("button", name="Delete").click()
+    expect(files.get_by_role("button", name="minis", exact=True)).to_have_count(0)
+    assert set(printer.files) == {"dragon.goo", "vase.ctb"}
+    assert set(printer.fetched) == {"/media/mmcblk0p3/dragon.goo", "/media/mmcblk0p3/minis/knight.goo"}
+
+
+def test_only_sliced_files_are_fetched():
+    """The printer's web server would also hand out its Wi-Fi password."""
+    saturn = {"ip": "192.168.1.9"}
+    assert web_address(saturn, "/local/my model.goo") == "http://192.168.1.9:3030/media/mmcblk0p3/my%20model.goo"
+    assert web_address(saturn, "/usb/a/b.ctb") == "http://192.168.1.9:3030/media/sda1/a/b.ctb"
+    for bad in ("", "/local", "/local/../mmcblk0p1/wlan_entry", "/local/../../x.goo", "/etc/x.goo", "/localx/a.goo",
+                "/local//a.goo", "/local/wlan_entry", "http://elsewhere/x.goo"):
+        with pytest.raises(TransferError):
+            web_address(saturn, bad)
+
+
+def test_a_missing_file_says_nothing_about_the_others(monkeypatch, tmp_path):
+    """It may have been deleted on the printer's own screen since ChitUI got the list."""
+    from app import printers, transfer
+    from app.previews import Previews
+    on_printer, asked = {"knight.goo": sliced_by_another_program()}, []
+    printer = {"name": "Saturn", "status": "connected", "files": {"/local": [{"name": "/local/gone.goo"}, {"name": "/local/knight.goo"}]}}
+
+    def fetch(_http, _printer, path, size):
+        asked.append(name := path.rsplit("/", 1)[-1])
+        if name not in on_printer:
+            raise transfer.TransferError("error 404")
+        return on_printer[name][:size]
+
+    def list_again(_pid, folder):
+        printer["files"][folder] = [{"name": f"{folder}/{name}"} for name in on_printer]
+        return True
+
+    monkeypatch.setitem(printers, "saturn", printer)
+    monkeypatch.setattr(transfer, "_fetch", fetch)
+    monkeypatch.setattr(transfer, "get_printer_files", list_again)
+    monkeypatch.setattr(transfer, "answer_to", lambda *_, **__: {"at": 0})
+    assert transfer.learn("saturn", "/local", Previews(tmp_path, "saturn"))["knight.goo"]["layers"] == 1234
+    assert printer.pop("shares_files") and asked == ["gone.goo", "knight.goo"]
+
+    # A printer that really hands out nothing is asked only once.
+    on_printer = {"a.goo": b"", "b.goo": b""}
+    list_again("saturn", "/local")
+    monkeypatch.setattr(transfer, "_fetch", lambda *_: asked.append("?") or (_ for _ in ()).throw(transfer.TransferError("error 404")))
+    for _ in range(2):
+        transfer.learn("saturn", "/local", Previews(tmp_path, "saturn"))
+    assert asked.count("?") == 1 and printer["shares_files"] is False
+
+
+def test_a_file_that_stays_is_not_called_deleted(connected, printer):
+    """Printers say "done" to every request to delete something."""
+    printer.files, printer.locked = {"stuck.goo": b"x"}, {"stuck.goo"}
+    connected.reload()
+    connected.get_by_role("button", name="Delete stuck.goo").click()
+    connected.get_by_role("dialog").get_by_role("button", name="Delete").click()
+    expect(connected.locator(".toast-error")).to_contain_text("did not delete it. It may be in use.")
+    expect(connected.locator("#filesList")).to_contain_text("stuck.goo")
+
+
+def test_cancel_sending(connected, printer, tmp_path):
+    printer.files, printer.slow = {}, 0.5
+    big = tmp_path / "big.goo"
+    big.write_bytes(bytes(12 * 1024**2))
+    connected.locator("#uploadFile").set_input_files(big)
+    connected.get_by_role("button", name="Cancel sending big.goo").click()
+    expect(connected.locator(".toast-line")).to_contain_text("big.goo was not sent")
+    expect(connected.locator("[data-upload]")).to_have_count(0)
+    [told] = commands(printer, 255)[-1:]
+    assert told["FileName"] == "big.goo" and len(told["Uuid"]) == 36
+    assert not printer.files
+
+
+def test_skip_warming_up(connected, printer):
+    """Some firmware ignores this command without a word."""
+    printer.print_layer(0, status=1)
+    skip = connected.get_by_role("button", name="Skip warming up")
+    skip.click()
+    expect(connected.locator(".toast-success")).to_contain_text("Warming up skipped")
+    printer.silent = {133}
+    skip.click()
+    expect(connected.locator(".toast-error")).to_contain_text("did not answer. Its firmware may not support this.")
+    printer.print_layer(1)
+    expect(skip).to_have_count(0)
+
+
+def test_a_printer_on_the_other_port(connected, printer):
+    """Some boards listen on 3031. Without an answer on 3030, that is tried next."""
+    other = MockPrinter(name="Test GK3", machine="GK3 Pro", host=OTHER_HOST, port=3031, board="000000000000gk3a").start()
+    try:
+        connected.request.post("/api/printer/add", data={"name": "x", "ip": OTHER_HOST})
+        connected.reload()
+        item = connected.locator("[data-printer-id='000000000000gk3a']")
+        expect(item).to_contain_text("Test GK3")
+        expect(item).to_contain_text("Ready", timeout=30_000)
+    finally:
+        connected.request.post("/api/printer/000000000000gk3a/remove")
+        other.stop()
+
+
+@pytest.fixture
+def mailbox():
+    """An address that collects what is sent to it."""
+    received = []
+
+    class Hook(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    hook = HTTPServer(("127.0.0.1", 0), Hook)
+    threading.Thread(target=hook.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{hook.server_port}/secret-part", received
+    hook.shutdown()
+
+
+def test_messages_about_prints(connected, printer, mailbox, shot):
+    url, received = mailbox
+
+    def wait_for(count):
+        deadline = time.time() + 15
+        while len(received) < count and time.time() < deadline:
+            connected.wait_for_timeout(100)
+        assert len(received) == count
+        return received[-1]
+
+    connected.goto("/admin")
+    connected.get_by_label("Address").fill(url)
+    connected.get_by_role("button", name="Save").click()
+    expect(connected.locator("#notifyTo")).to_have_text("http://127.0.0.1/…")  # not the secret part
+    shot(connected, "11-messages")
+    connected.get_by_role("button", name="Send a test").click()
+    assert wait_for(1)["message"] == "ChitUI can reach you here."
+
+    now = int(time.time())
+    task = {"TaskName": "/local/dragon.goo", "BeginTime": now - 60, "EndTime": now, "TaskStatus": 1,
+            "AlreadyPrintLayer": 100, "CurrentLayerTalVolume": 3, "ErrorStatusReason": 0}
+    printer.printing, printer.history = "/local/dragon.goo", {"a": task}
+    printer.print_layer(100)
+    printer.finish()
+    assert wait_for(2) == {"event": "finished", "printer": "Test Saturn", "file": "dragon.goo",
+                           "message": "Test Saturn finished dragon.goo."}
+
+    printer.history = {"b": {**task, "TaskStatus": 2, "ErrorStatusReason": 8}}
+    printer.print_layer(40)
+    printer.finish()
+    assert wait_for(3)["message"] == "Test Saturn failed to print dragon.goo: the model came off the plate."
+
+    printer.print_layer(41)
+    printer.print_layer(41, status=6)
+    assert wait_for(4)["message"] == "Test Saturn paused dragon.goo at 41%. Have a look."
+
+    connected.get_by_role("button", name="Stop messages").click()
+    expect(connected.locator("#notifyState")).to_be_hidden()
+    printer.reset()
+    printer.broadcast_status()
+
+
+def test_api_description_matches_the_api(base_url):
+    described = requests.get(f"{base_url}/api/swagger.json").json()
+    start = described["paths"]["/api/printer/{printer_id}/print"]["post"]
+    assert start["summary"].startswith("Start printing a file")
+    assert start["requestBody"]["content"]["application/json"]["schema"]["required"] == ["filename"]
+    maker = described["paths"]["/api/studio/generate"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]
+    assert "meshy" in maker["properties"]["maker"]["enum"]

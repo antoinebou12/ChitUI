@@ -7,24 +7,24 @@ import { $, $$, acceptDrops, api, confirmAction, duration, el, fileSize, icon, t
 const PRINTABLE = ['ctb', 'goo', 'prz'];
 const MACHINE = {
   IDLE: 'Ready', PRINTING: 'Printing', FILE_TRANSFERRING: 'Receiving a file',
-  EXPOSURE_TESTING: 'Testing exposure', DEVICES_TESTING: 'Checking itself',
+  EXPOSURE_TESTING: 'Testing exposure', DEVICES_TESTING: 'Checking itself', FILE_CHECKING: 'Checking a file',
 };
 const STAGE = {
   HOMING: 'Homing', DROPPING: 'Lowering', EXPOSING: 'Exposing', LIFTING: 'Lifting', PAUSING: 'Pausing',
   PAUSED: 'Paused', STOPPING: 'Stopping', STOPPED: 'Stopped', COMPLETE: 'Finished', FILE_CHECK: 'Checking the file',
 };
-const ACK = [null, 'it is busy', 'the file was not found', 'the file failed its checksum', 'the file could not be read',
-  'the file was sliced for a different screen', 'the file format is not recognised', 'the file is for another model'];
 const RESULT = { finished: 'Finished', failed: 'Failed', stopped: 'Stopped', unknown: 'Ended' };
-const DONE = { 128: 'Print started', 129: 'Print paused', 130: 'Print stopped', 131: 'Print resumed', 192: 'Printer renamed', 259: 'File deleted', 387: 'Time-lapse setting saved' };
+const DONE = { 129: 'Print paused', 130: 'Print stopped', 131: 'Print resumed', 192: 'Printer renamed', 387: 'Time-lapse setting saved' };
 
 const socket = io();
 let printers = {};
 let current = localStorage.getItem('printer');
 let uploads = {};
 let camera = 'off';  // off, starting, on, or what went wrong
-let place = '/local'; // the storage whose files are shown
-let known = {};      // what ChitUI remembers about files it sent, by name
+let place = '/local'; // the folder whose files are shown
+let known = {};      // what ChitUI knows about files on this printer, by name
+let shared = false;  // whether the printer hands out its files
+let looking = false; // whether it is being asked about files ChitUI does not know
 let asked = null;    // the printer whose files and history were last asked for
 
 // ── State helpers ───────────────────────────────────────────
@@ -65,6 +65,7 @@ function select(id) {
   stopCamera();
   place = '/local';
   known = {};
+  shared = false;
   draw();
   refresh();
 }
@@ -78,17 +79,34 @@ function refresh() {
   recall();
 }
 
-async function recall() {
+/** Fetch what ChitUI knows about files. With a folder it first looks into the ones there. */
+async function recall(folder = null) {
   const id = current;
-  const found = await api(`/printers/${encodeURIComponent(id)}/previews`).catch(() => ({}));
-  if (id !== current) return;
-  known = found;
+  const before = Object.keys(known).length;
+  const query = folder ? `?folder=${encodeURIComponent(folder)}` : '';
+  const found = await api(`/printers/${encodeURIComponent(id)}/previews${query}`).catch(() => null);
+  if (!found || id !== current || !printers[id]) return;
+  ({ files: known, shared } = found);
   drawFiles();
   drawHistory();
   drawJob(printers[id]);
+  if (folder && Object.keys(known).length > before) look();  // it looks at a few at a time
 }
 
-/** The preview of a file ChitUI sent to this printer, or a blank tile of the same size. */
+/** Files sent from other programs have a preview too, but it has to be read from the printer. */
+async function look() {
+  const p = printers[current];
+  if (looking || !p || !online(p)) return;
+  const unseen = (p.files?.[place] ?? []).some((f) => f.type !== 0 && /\.goo$/i.test(nameOf(f)) && !(baseName(nameOf(f)) in known))
+    || (p.history ?? []).some((t) => t.picture && !(t.name in known));
+  if (!unseen) return;
+  looking = true;
+  try { await recall(place); } finally { looking = false; }
+}
+
+const baseName = (path) => path.split('/').pop();
+
+/** The preview of a file, or a blank tile of the same size. */
 function preview(name) {
   const file = known[name];
   return file?.picture ? el('img', { class: 'preview', alt: '', loading: 'lazy', src: `/printers/${encodeURIComponent(current)}/previews/${file.picture}.png?t=${file.made}` })
@@ -142,6 +160,7 @@ function unchanged(box, ...values) {
 }
 
 function drawHead(p) {
+  const printing = online(p) && p.machine_status === 'PRINTING';
   if (unchanged($('#head'), p.name, p.brand, p.model, p.icon, describe(p))) return;
   $('#head').replaceChildren(picture(p),
     el('div', {}, el('h1', { id: 'printerName' }, p.name), el('div', { class: 'hint' }, `${p.brand} ${p.model}`), stateLabel(p)),
@@ -149,6 +168,7 @@ function drawHead(p) {
       el('button', { type: 'button', class: 'icon-button', 'data-bs-toggle': 'dropdown', 'aria-label': 'Printer options' }, icon('three-dots-vertical')),
       el('ul', { class: 'dropdown-menu dropdown-menu-end' },
         el('li', {}, el('button', { type: 'button', class: 'dropdown-item', on: { click: rename } }, 'Rename')),
+        printing ? el('li', {}, el('button', { type: 'button', class: 'dropdown-item', on: { click: () => order('stop-feeding') } }, 'Stop the resin feeder')) : null,
         el('li', {}, el('button', { type: 'button', class: 'dropdown-item', on: { click: remove } }, 'Remove from ChitUI')))));
 }
 
@@ -175,6 +195,8 @@ function drawJob(p) {
     el('div', { class: 'job-facts' }, facts.map((f) => el('span', {}, f))),
     el('div', { class: 'job-actions' },
       paused(p) ? act('action_resume', 'Resume', 'btn-primary') : act('action_pause', 'Pause'),
+      // Before the first layer, a printer may warm up the resin for minutes.
+      !paused(p) && !p.layer && p.total_layers ? el('button', { type: 'button', class: 'btn btn-quiet', on: { click: () => order('skip-preheating') } }, 'Skip warming up') : null,
       el('button', { type: 'button', class: 'btn btn-quiet', on: { click: stop } }, 'Stop print'))));
   if (focused) $$('button', box).find((b) => b.textContent === focused)?.focus();
 }
@@ -186,41 +208,55 @@ function drawFiles(loading = true) {
   if (!box) return;
   const p = printers[current];
   const listed = p.files?.[place];
-  const files = (listed ?? []).filter((f) => f.type !== 0)
-    .sort((a, b) => (nameOf(a)).localeCompare(nameOf(b)));
+  const files = [...(listed ?? [])].sort((a, b) => (a.type === 0 ? 0 : 1) - (b.type === 0 ? 0 : 1) || nameOf(a).localeCompare(nameOf(b)));
+  const deeper = place.split('/').length > 2;
   const input = el('input', { type: 'file', id: 'uploadFile', class: 'visually-hidden', accept: PRINTABLE.map((e) => `.${e}`).join(','), on: { change: (e) => upload(e.target.files[0]) } });
-  const active = Object.values(uploads).filter((u) => u.printer_id === current && !['complete', 'error'].includes(u.status));
+  const active = Object.values(uploads).filter((u) => u.printer_id === current && !['complete', 'error', 'cancelled'].includes(u.status));
 
   const storage = (url, label) => el('button', {
-    type: 'button', 'aria-pressed': String(url === place),
-    on: { click: () => { place = url; drawFiles(); socket.emit('printer_files', { id: current, url }); } },
+    type: 'button', 'aria-pressed': String(place === url || place.startsWith(`${url}/`)), on: { click: () => open(url) },
   }, label);
 
   box.replaceChildren(
     el('header', {}, el('h2', {}, 'Files'),
       p.health?.usb ? el('div', { class: 'choice choice-small', role: 'group', 'aria-label': 'Storage' }, storage('/local', 'Printer'), storage('/usb', 'USB drive')) : null,
       el('label', { class: 'btn btn-quiet', for: 'uploadFile', tabindex: '0', role: 'button', on: { keydown: (e) => { if (e.key === 'Enter' || e.key === ' ') input.click(); } } }, 'Upload a sliced file'), input),
-    ...active.map((u) => el('div', { class: 'mb-3', data: { upload: u.id } }, el('div', {}, `Sending ${u.filename}`),
+    ...active.map((u) => el('div', { class: 'sending', data: { upload: u.id } },
+      el('span', { role: 'status' }, u.status === 'checking' ? `The printer is checking ${u.filename}` : `Sending ${u.filename}`),
+      u.status === 'checking' ? null : el('button', { type: 'button', class: 'btn btn-quiet', 'aria-label': `Cancel sending ${u.filename}`, on: { click: () => cancel(u) } }, 'Cancel'),
       el('div', { class: 'meter' }, el('span', { style: `width:${u.progress}%` })))),
+    deeper ? el('button', { type: 'button', class: 'folder-up', on: { click: () => open(place.split('/').slice(0, -1).join('/')) } }, icon('arrow-left'), baseName(place)) : '',
     files.length
       ? el('ul', { class: 'rows', id: 'filesList' }, files.map(fileRow))
       : el('p', { class: 'hint', id: 'filesList' }, !listed && loading && online(p)
         ? 'Asking the printer for its files.'
-        : place === '/usb' ? 'No sliced files on the USB drive.' : 'No files here yet. Drop a .goo, .ctb or .prz file on this page, or send a model from Studio.'));
+        : deeper ? 'No sliced files in this folder.' : place === '/usb' ? 'No sliced files on the USB drive.' : 'No files here yet. Drop a .goo, .ctb or .prz file on this page, or send a model from Studio.'));
 }
 
 const nameOf = (file) => file.name || file.FileName || 'Unknown';
 
+/** Show the files in a folder of the printer. */
+function open(url) {
+  place = url;
+  drawFiles();
+  socket.emit('printer_files', { id: current, url });
+}
+
 function fileRow(file) {
   const path = nameOf(file);
-  const name = path.split('/').pop();
-  const facts = known[name];
+  const name = baseName(path);
+  if (file.type === 0) {
+    return el('li', {}, el('button', { type: 'button', class: 'folder grow', on: { click: () => open(path) } }, el('span', { class: 'preview' }, icon('folder')), name),
+      el('button', { type: 'button', class: 'icon-button', 'aria-label': `Delete folder ${name}`, on: { click: () => erase(path, name, true) } }, icon('trash')));
+  }
+  const facts = known[name]?.layers ? known[name] : null;
   const made = file.CreateTime || file.CreationTime;
   const details = [facts && duration(facts.print_time), facts && `${facts.resin_ml} ml`, facts && `${facts.layers} layers`,
     fileSize(file.FileSize ?? file.usedSize), made && new Date(made * 1000).toLocaleDateString()].filter(Boolean).join(', ');
   return el('li', {}, preview(name),
     el('div', { class: 'grow' }, name, details ? el('div', { class: 'hint' }, details) : null),
-    el('button', { type: 'button', class: 'btn btn-quiet', 'aria-label': `Print ${name}`, disabled: describe(printers[current])[0] !== 'ready', on: { click: () => print(path, name) } }, 'Print'),
+    el('button', { type: 'button', class: 'btn btn-quiet', 'aria-label': `Print ${name}`, disabled: describe(printers[current])[0] !== 'ready', on: { click: (e) => print(path, name, e.target) } }, 'Print'),
+    shared ? el('a', { class: 'icon-button', 'aria-label': `Download ${name}`, href: `/api/printer/${encodeURIComponent(current)}/download?path=${encodeURIComponent(path)}` }, icon('download')) : null,
     el('button', { type: 'button', class: 'icon-button', 'aria-label': `Delete ${name}`, on: { click: () => erase(path, name) } }, icon('trash')));
 }
 
@@ -255,7 +291,7 @@ function drawCamera() {
     el('header', {}, el('h2', {}, 'Camera'), camera === 'on'
       ? el('button', { type: 'button', class: 'btn btn-quiet', on: { click: () => { stopCamera(); drawCamera(); } } }, 'Turn off') : null),
     el('div', { class: 'camera' }, view),
-    p.health?.timelapse === undefined ? null : el('div', { class: 'form-check form-switch mt-3' },
+    p.health?.timelapse === undefined ? '' : el('div', { class: 'form-check form-switch mt-3' },
       el('input', { class: 'form-check-input', type: 'checkbox', role: 'switch', id: 'timelapse', checked: Boolean(p.health.timelapse), disabled: !online(p), on: { change: (e) => socket.emit('action_timelapse', { id: current, enable: e.target.checked }) } }),
       el('label', { class: 'form-check-label', htmlFor: 'timelapse' }, 'Record a time-lapse of each print')));
 }
@@ -281,7 +317,7 @@ async function startCamera() {
 function drawHealth(p) {
   const h = p.health ?? {};
   const box = $('#health');
-  if (unchanged(box, h.film_used, h.film_max, h.uv_temp, h.uv_temp_max, Math.floor((h.screen_seconds ?? 0) / 3600), h.free_bytes, h.box_temp)) return;
+  if (unchanged(box, h.film_used, h.film_max, h.uv_temp, h.uv_temp_max, Math.floor((h.screen_seconds ?? 0) / 3600), h.free_bytes, h.box_temp, h.box_target, p.parts)) return;
   const worn = h.film_max ? h.film_used / h.film_max : 0;
   const rows = [
     h.film_used !== undefined && ['Release film', h.film_max ? `${h.film_used.toLocaleString()} of ${h.film_max.toLocaleString()} layers` : `${h.film_used.toLocaleString()} layers`,
@@ -290,7 +326,9 @@ function drawHealth(p) {
     h.screen_seconds !== undefined && ['Screen use', `${Math.round(h.screen_seconds / 3600).toLocaleString()} hours`],
     h.uv_temp !== undefined && ['UV light', `${Math.round(h.uv_temp)} °C`, h.uv_temp_max && h.uv_temp > h.uv_temp_max * 0.95
       ? el('div', { class: 'reason' }, `Close to its limit of ${h.uv_temp_max} °C.`) : null],
-    h.box_temp ? ['Inside the cover', `${Math.round(h.box_temp)} °C`] : null,
+    h.box_temp ? ['Inside the cover', `${Math.round(h.box_temp)} °C${h.box_target ? ` of ${Math.round(h.box_target)} °C` : ''}`] : null,
+    p.parts && ['Self-check', p.parts.length ? 'Needs attention' : 'All parts fine',
+      ...p.parts.map((part) => el('div', { class: 'reason' }, `${part}.`))],
     h.free_bytes ? ['Free storage', fileSize(h.free_bytes)] : null,
   ].filter(Boolean);
   if (!rows.length) { box.replaceChildren(); return; }
@@ -300,26 +338,49 @@ function drawHealth(p) {
 
 function drawAbout(p) {
   const join = (v, unit = '') => (Array.isArray(v) ? v.join(' × ') : String(v).replace(/\s*[x*]\s*/g, ' × ')) + unit;
-  const facts = [['Address', p.ip], ['Firmware', p.firmware], ['Protocol', p.protocol],
-    ['Screen', p.resolution && join(p.resolution, ' px')], ['Build volume', p.build_volume && join(p.build_volume, ' mm')]];
+  const facts = [['Address', p.ip], ['Network', p.network], ['Firmware', p.firmware], ['Protocol', p.protocol],
+    ['Screen', p.resolution && join(p.resolution, ' px')], ['Build volume', p.build_volume && join(p.build_volume, ' mm')],
+    ['Reads', p.file_types?.map((t) => `.${t}`).join(', ')]];
   $('#about').replaceChildren(el('header', {}, el('h2', {}, 'About this printer')),
     el('dl', { class: 'facts' }, facts.filter(([, v]) => v && !/^unknown$/i.test(v)).flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])));
 }
 
 // ── Actions ─────────────────────────────────────────────────
 
-async function print(path, name) {
-  const p = printers[current];
-  if (await confirmAction({
-    title: `Print ${name} on ${p.name}?`,
-    text: 'Check that the build plate is clean and empty, and that there is enough resin in the vat.', action: 'Start printing',
-  })) socket.emit('action_print', { id: current, data: path });
+/** Ask the server to do something with this printer. It waits until the printer has really done it. */
+async function ask(id, what, done, json = {}) {
+  try {
+    await api(`/api/printer/${encodeURIComponent(id)}/${what}`, { method: 'POST', json });
+    toast(done, 'success');
+    return true;
+  } catch (error) { toast(error.message, 'error'); return false; }
 }
 
-async function erase(path, name) {
-  if (await confirmAction({ title: `Delete ${name}?`, text: 'It is removed from the printer and cannot be brought back.', action: 'Delete', danger: true })) {
-    socket.emit('action_delete', { id: current, data: path });
-  }
+const order = (what) => ask(current, what, what === 'skip-preheating' ? 'Warming up skipped' : 'Resin feeder stopped');
+
+async function print(path, name, button) {
+  const id = current;
+  if (!await confirmAction({
+    title: `Print ${name} on ${printers[id].name}?`,
+    text: 'Check that the build plate is clean and empty, and that there is enough resin in the vat.', action: 'Start printing',
+  })) return;
+  button.disabled = true;
+  button.textContent = 'Starting…';
+  await ask(id, 'print', 'Print started', { filename: path });
+  if (id === current) drawFiles();
+}
+
+async function erase(path, name, folder = false) {
+  const id = current;
+  if (!await confirmAction({
+    title: `Delete ${name}?`, action: 'Delete', danger: true,
+    text: `${folder ? 'The folder and everything in it are' : 'It is'} removed from the printer and cannot be brought back.`,
+  })) return;
+  if (await ask(id, 'delete', `${name} deleted`, { filename: path, folder })) socket.emit('printer_files', { id, url: place });
+}
+
+async function cancel(task) {
+  try { await api(`/api/uploads/${task.id}/cancel`, { method: 'POST' }); } catch (error) { toast(error.message, 'error'); }
 }
 
 async function stop() {
@@ -441,10 +502,10 @@ socket.on('printer_status', ({ id, ...status }) => {
   if (id === current && describe(p)[0] !== was) drawFiles();  // files can only be printed while it is ready
 });
 
-socket.on('printer_attributes', ({ id, attributes, health, supports_camera: camera }) => {
+socket.on('printer_attributes', ({ id, attributes, health, ...more }) => {
   if (!printers[id] || !attributes) return;
   const usb = printers[id].health?.usb;
-  Object.assign(printers[id], { health, supports_camera: camera });
+  Object.assign(printers[id], { health, ...more });
   if (id === current && usb !== health.usb) drawFiles();
   printers[id].resolution = attributes.Resolution ?? printers[id].resolution;
   printers[id].build_volume = attributes.XYZsize ?? printers[id].build_volume;
@@ -454,7 +515,7 @@ socket.on('printer_attributes', ({ id, attributes, health, supports_camera: came
 socket.on('printer_history', ({ id, history }) => {
   if (!printers[id]) return;
   printers[id].history = history;
-  if (id === current) drawHistory();
+  if (id === current) { drawHistory(); look(); }
 });
 
 socket.on('printer_response', ({ id, cmd, data }) => {
@@ -462,15 +523,12 @@ socket.on('printer_response', ({ id, cmd, data }) => {
   if (!p) return;
   if (cmd === 258 && data.FileList) {
     p.files = { ...p.files, [data.Url || '/local']: data.FileList };
-    if (id === current) drawFiles(false);
+    if (id === current) { drawFiles(false); look(); }
     return;
   }
   if (!(cmd in DONE)) return;
-  if (data.Ack) toast(`${p.name} refused: ${(cmd === 128 && ACK[data.Ack]) || `code ${data.Ack}`}.`, 'error');
-  else {
-    toast(DONE[cmd], 'success');
-    if (cmd === 259) socket.emit('printer_files', { id, url: place });
-  }
+  if (data.Ack) toast(`${p.name} refused (code ${data.Ack}).`, 'error');
+  else toast(DONE[cmd], 'success');
 });
 
 socket.on('printer_error', (data) => toast(`Printer error: ${data.error_message}`, 'error'));
@@ -479,6 +537,7 @@ socket.on('printer_notice', (data) => toast(data.message));
 socket.on('upload_progress', (task) => {
   uploads[task.id] = task;
   if (task.status === 'complete') toast(`${task.filename} is on ${task.printer_name}`, 'success');
+  if (task.status === 'cancelled') toast(`${task.filename} was not sent`);
   if (task.status === 'error') toast(`Could not send ${task.filename}: ${task.message}`, 'error');
   if (task.printer_id !== current) return;
   drawFiles();

@@ -27,6 +27,24 @@
   </ul>
 </section>
 
+<section class="section" aria-labelledby="notifyTitle">
+  <h2 id="notifyTitle">Messages about prints</h2>
+  <p>Get a message when a print finishes, fails or pauses by itself.</p>
+  <form id="notifyForm" class="inline-form">
+    <div class="grow">
+      <label class="form-label" for="notifyUrl">Address</label>
+      <input class="form-control" id="notifyUrl" name="url" type="url" autocomplete="off" placeholder="https://ntfy.sh/a-name-only-you-know" aria-describedby="notifyHelp">
+    </div>
+    <button class="btn btn-primary" type="submit">Save</button>
+  </form>
+  <p class="hint mt-2" id="notifyHelp">A topic from <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a> for your phone, or a webhook from Discord, Slack or Home Assistant.</p>
+  <div id="notifyState" hidden>
+    <p class="mb-2">Sending to <strong id="notifyTo"></strong></p>
+    <button class="btn btn-quiet" type="button" id="notifyTest">Send a test</button>
+    <button class="btn btn-quiet" type="button" id="notifyStop">Stop messages</button>
+  </div>
+</section>
+
 <section class="section" aria-labelledby="serverTitle">
   <header>
     <h2 id="serverTitle">Server</h2>
