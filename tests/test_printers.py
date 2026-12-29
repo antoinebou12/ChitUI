@@ -11,7 +11,7 @@ import pytest
 import requests
 from PIL import Image
 from playwright.sync_api import expect
-from test_studio import slice_model, upload
+from test_studio import held_back, let_go, slice_model, upload
 
 from app import camera
 from app.camera import CameraError, check_address
@@ -222,7 +222,11 @@ def test_from_model_to_print(connected, printer, files, shot):
     upload(page, files / "pawn.stl")
     slice_model(page, "0.1")
     expect(page.locator("#profileMatch")).to_have_text("Matches Test Saturn, which is connected.")
+    waiting = held_back(page, "**/api/printer/list")
     page.get_by_role("button", name="Continue to printing").click()
+    expect(page.locator("[data-panel=print]")).to_be_visible()
+    expect(page.get_by_role("button", name="Send file")).to_be_hidden()  # until there is a printer to choose
+    let_go(page, "**/api/printer/list", waiting)
     printer.connections.clear()
     printer.busy_after = 2  # printers refuse to start right after an upload; ChitUI asks again
     page.get_by_role("button", name="Send file").click()
@@ -246,6 +250,7 @@ def test_from_model_to_print(connected, printer, files, shot):
     dialog.get_by_role("button", name="Start printing").click()
     expect(page.locator("#sentText")).to_contain_text("Test Saturn is printing")
     assert commands(printer, 128)[-1] == {"Filename": f"/local/{name}", "StartLayer": 0}
+    assert printer.started == [f"/local/{name}"]  # once, however often it was asked
 
     # The printers page knows what the file looks like, although printers only report names.
     page.get_by_role("link", name="Follow the print").click()

@@ -29,7 +29,7 @@ def viewer_is_drawing(studio):
     studio.wait_for_timeout(300)
     picture = Image.open(io.BytesIO(studio.locator("#viewer").screenshot())).convert("RGB")
     middle = picture.crop([round(n * f) for n, f in zip(picture.size * 2, (0.3, 0.3, 0.7, 0.7))])
-    return len(middle.getcolors(1 << 24)) > 200
+    return len(middle.getcolors(middle.width * middle.height)) > 200
 
 
 # ── Getting a model ─────────────────────────────────────────
@@ -317,6 +317,31 @@ def test_model_and_settings_survive_a_reload(studio, files):
 
 
 # ── Different screens ───────────────────────────────────────
+
+def held_back(page, address):
+    """Requests to this address wait in the returned list until the test lets them go."""
+    waiting = []
+    page.route(address, waiting.append)
+    return waiting
+
+
+def let_go(page, address, waiting):
+    while not waiting:
+        page.wait_for_timeout(50)
+    for route in waiting:
+        route.continue_()
+    page.unroute(address)
+
+
+def test_a_picture_chosen_before_studio_has_loaded(page, files):
+    waiting = held_back(page, "**/api/studio/status")
+    page.goto("/studio")
+    page.locator("#imageInput").set_input_files(files / "coin.png")
+    expect(page.locator("#imageHint")).to_have_text("Click to choose another")
+    let_go(page, "**/api/studio/status", waiting)
+    page.get_by_label("A relief").check()
+    expect(page.locator("#btnGenerate")).to_be_enabled()
+
 
 def test_on_a_phone(browser, base_url, signed_in, files, shot):
     context = browser.new_context(base_url=base_url, viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)

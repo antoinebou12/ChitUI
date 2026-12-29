@@ -235,6 +235,7 @@ def test_from_file_to_print(assistant, online, files, protocol):
     assert layer.getextrema()[2] == (0, 255)
     assert me.use("look_at_model", model=model["id"]).width > 100
 
+    online.busy_after = 2
     file = me.use("send_to_printer", model=model["id"])["file"]
     assert file in online.files
     listed = next(f for f in me.use("list_files") if f["file"] == file)
@@ -247,7 +248,10 @@ def test_from_file_to_print(assistant, online, files, protocol):
     assert len(commands(online, 128)) == before
     me.agrees = True
     assert "is printing" in me.use("start_print", file=file)
-    assert commands(online, 128)[before:] == [{"Filename": f"/local/{file}", "StartLayer": 0}]
+    # A printer that is still busy with the upload is asked again, but prints once.
+    asked = commands(online, 128)[before:]
+    assert asked == [{"Filename": f"/local/{file}", "StartLayer": 0}] * len(asked)
+    assert online.started == [f"/local/{file}"]
     assert me.questions == [f"Print {file} on Test Saturn?"] * 2
 
     online.print_layer(40, 100)
@@ -289,6 +293,12 @@ def test_files_from_another_computer(assistant, base_url, files):
         assert me.use("check_on", job=reply["data"]["id"])["name"] == name.split(".")[0]
         again = requests.post(link, files={"file": (name, b"x")})  # it works only once
         assert again.status_code == 404 and "already used" in again.json()["error"]["message"]
+    # In a container ChitUI is on the same computer, but does not see the file.
+    assert "in a container" in assistant(HTTP).use("add_model_file", path="/home/me/pawn.stl")["file_is_elsewhere"]
+    with pytest.raises(ToolFailed, match="Rename the file first"):
+        me.use("add_model_file", path="/home/me/$(reboot).stl")
+    with pytest.raises(ToolFailed, match="There is no file at"):
+        assistant().use("add_model_file", path=str(files / "missing.stl"))
 
 
 @pytest.fixture

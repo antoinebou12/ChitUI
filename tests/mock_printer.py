@@ -95,6 +95,7 @@ class MockPrinter:
         self.silent: set[int] = set()  # commands without an answer
         self.shares = True          # whether the web server hands out files
         self.busy_after = 0.6       # seconds it refuses to print after an upload
+        self.started: list[str] = []  # the prints it really began
         self.filming, self.film_used, self.devices = 0, 21400, {
             "TempSensorStatusOfUVLED": 1, "LCDStatus": 1, "SgStatus": 1, "ZMotorStatus": 1,
             "RotateMotorStatus": 0, "RelaseFilmState": 1, "XMotorStatus": 0}
@@ -199,6 +200,7 @@ class MockPrinter:
             known = data["Filename"].removeprefix("/local/") in self.files
             reply["Ack"] = 1 if time.time() < self._busy_until else self.refuse_print or (0 if known else 2)
             if not reply["Ack"]:
+                self.started.append(data["Filename"])
                 self.machine_status, self.printing = [1], data["Filename"]
                 self.layer, self.total, self.print_status = 0, 100, 1
         elif cmd in (129, 130, 131):

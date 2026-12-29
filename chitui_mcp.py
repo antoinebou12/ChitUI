@@ -414,12 +414,15 @@ async def _give(ctx: Context, path: str, kinds: set[str], options: dict | None =
     """Hand a file to ChitUI: a model for the library, or a picture and how to turn it into one."""
     if Path(path).suffix.lower() not in kinds:
         raise ToolError(f"Use one of these file types: {', '.join(sorted(kinds))}")
-    if same_computer():
+    # In a container ChitUI runs on the same computer, but does not see its files.
+    if not FOR_CHITUI or same_computer() and Path(path).expanduser().is_file():
         where, field = ("/api/studio/models", "file") if options is None else ("/api/studio/generate", "image")
         return await outcome(ctx, await chitui("POST", where, data=options, files={field: _open(path)}))
+    if set(path) & set('"`$\n'):
+        raise ToolError("Rename the file first. A terminal would misread the special characters in its path.")
     link = await chitui("POST", "/api/studio/upload-link", json={"options": options})
-    return {"file_is_elsewhere": "ChitUI runs on another computer and cannot open this path. Send the file with this command, "
-                                 "or ask the user to run it.",
+    return {"file_is_elsewhere": "ChitUI finds no file at this path. It probably runs on another computer or in a container. If the "
+                                 "path is right, send the file with this command, or ask the user to run it.",
             "command": f'curl -F "file=@{path}" {address()}{link["path"]}', "valid_minutes": link["minutes"],
             "next": "The reply contains data.id. Call check_on with it."}
 

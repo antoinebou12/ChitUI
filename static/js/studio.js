@@ -77,7 +77,7 @@ $$('[data-way]').forEach((b) => b.addEventListener('click', () => way(b.dataset.
 function way(name) {
   $$('[data-way]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.way === name));
   $$('[data-way-panel]').forEach((p) => { p.hidden = !p.dataset.wayPanel.split(' ').includes(name); });
-  if (status && (name === 'image' || name === 'words')) drawEngine(); // else it is drawn once loaded
+  if (name === 'image' || name === 'words') drawEngine();
 }
 const currentWay = () => $('[data-way][aria-pressed=true]').dataset.way;
 
@@ -160,6 +160,7 @@ function drawMakers() {
 }
 
 function drawEngine() {
+  if (!status) return; // it is drawn once loaded
   $$('[data-for-way]').forEach((part) => { part.hidden = part.dataset.forWay !== currentWay(); });
   $$('[data-for-engine]').forEach((part) => { part.hidden = part.dataset.forEngine !== engine(); });
   $$('#imageForm input, #imageForm select, #imageForm textarea').forEach((input) => {
