@@ -402,10 +402,6 @@ def add_printer_manually(name: str, ip: str, model: str = "unknown", brand: str 
             printer["camera_config"] = cfg
             break
 
-    # Simple reachability check
-    if not _ping(ip):
-        logger.warning(f"{ip} is not reachable – adding anyway (manual)")
-
     with printer_lock:
         printers[pid] = printer
     Thread(target=lambda: connect_printer(pid), daemon=True).start()

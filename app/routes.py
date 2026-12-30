@@ -216,8 +216,8 @@ def file_previews(printer_id):
         abort(404)
     previews, folder = previews_of(printer_id), request.args.get('folder')
     files = offload(learn, printer_id, folder, previews) if folder else previews.all()
-    return jsonify({"success": True, "data": {
-        "files": files, "shared": bool(printers[printer_id].get("shares_files"))}})
+    printer = printers.get(printer_id, {})  # reading takes a while, so it may have been removed
+    return jsonify({"success": True, "data": {"files": files, "shared": bool(printer.get("shares_files"))}})
 
 
 @routes_bp.route('/printers/<printer_id>/previews/<key>.png')

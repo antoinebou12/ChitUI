@@ -13,7 +13,7 @@ jobs:
     # A pull request from this repository was already tested when its branch was pushed.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ${{ matrix.system }}
-    timeout-minutes: 30
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:

@@ -177,7 +177,7 @@ def _confirm(pid: str, name: str, size: int, replaced: dict | None) -> None:
 def _still_there(pid: str, folder: str, name: str) -> bool:
     """Ask the printer itself: files can be deleted on its own screen."""
     asked = time.time()
-    answered = get_printer_files(pid, folder) and answer_to(pid, "FILE_LIST", asked, patience=6)
+    answered = pid in printers and get_printer_files(pid, folder) and answer_to(pid, "FILE_LIST", asked, patience=6)
     return bool(answered) and name in _names(printers[pid], folder)
 
 

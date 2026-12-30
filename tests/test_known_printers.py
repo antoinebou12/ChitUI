@@ -5,8 +5,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 import requests
+from flask import Flask
 
-from app import known_printers
+from app import known_printers, routes, transfer
 from mock_printer import RUN, WORKER, MockPrinter
 
 A, B = "00000000000000aa", "00000000000000bb"
@@ -155,3 +156,13 @@ def test_a_damaged_file_does_not_stop_chitui(tmp_path, monkeypatch, content):
     monkeypatch.setattr(known_printers, "_file", None)
     (tmp_path / "printers.json").write_text(content)
     assert known_printers.recall(tmp_path / "printers.json") == {}
+
+
+def test_removing_a_printer_while_its_files_are_read(monkeypatch):
+    monkeypatch.setitem(routes.printers, "gone", {"name": "Gone"})
+    monkeypatch.setattr(routes, "previews_of", lambda pid: None)
+    monkeypatch.setattr(routes, "offload", lambda *_: routes.printers.pop("gone") and {})
+    with Flask("test").test_request_context("/?folder=/local"):
+        reply = routes.file_previews.__wrapped__("gone")
+    assert reply.json["data"] == {"files": {}, "shared": False}
+    assert transfer._still_there("gone", "/local", "castle.goo") is False

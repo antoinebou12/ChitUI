@@ -80,6 +80,7 @@ class MockPrinter:
         self.reset()
         self._uploads: dict[str, bytearray] = {}
         self._clients: list[Server] = []
+        self._on = False
         self._lock = threading.Lock()
 
     def reset(self):
@@ -109,15 +110,23 @@ class MockPrinter:
         app.add_url_rule("/uploadFile/upload", view_func=self._upload, methods=["POST"])
         app.add_url_rule("/thumbnail/<name>", view_func=self._thumbnail)
         app.add_url_rule("/media/<path:path>", view_func=self._media)
-        self._http = make_server(self.host, self.port, app, threaded=True, request_handler=KeepAlive)
         self._udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._udp.bind((self.host, 3000))
-        for work in (self._http.serve_forever, self._answer_discovery):
-            threading.Thread(target=work, daemon=True).start()
+        self._http = make_server(self.host, self.port, app, threaded=True, request_handler=KeepAlive)
+        self._on = True
+        threading.Thread(target=self._http.serve_forever, daemon=True).start()
+        self._listener = threading.Thread(target=self._answer_discovery, daemon=True)
+        self._listener.start()
         return self
 
     def stop(self, politely=False):
         """Switch it off, `politely` with a goodbye to whoever is connected. `start` switches it on again."""
+        if not self._on:
+            return
+        self._on = False
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as last:
+            last.sendto(b"", (self.host, 3000))  # on Linux, closing a socket does not reach whoever waits for it
+        self._listener.join()
         self._udp.close()
         self._http.shutdown()
         self._http.server_close()
@@ -149,11 +158,11 @@ class MockPrinter:
 
     # ── Protocol ────────────────────────────────────────────
     def _answer_discovery(self):
-        while True:
+        while self._on:
             try:
                 packet, sender = self._udp.recvfrom(1024)
-            except OSError:
-                return
+            except OSError:  # on Windows: whoever got the last answer has gone
+                continue
             if packet == b"M99999":
                 self._udp.sendto(json.dumps({"Id": "test", "Data": {
                     "Name": self.name, "MachineName": self.machine, "BrandName": "ELEGOO",
