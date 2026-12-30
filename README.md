@@ -1,5 +1,7 @@
 # ChitUI
 
+[![Tests](https://github.com/antoinebou12/ChitUI/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/antoinebou12/ChitUI/actions/workflows/tests.yml)
+
 A modern web UI for managing Chitubox SDCP 3.0-compatible resin 3D printers.
 
 ## ✨ Features
@@ -365,6 +367,9 @@ Contributions are welcome! Here's how you can help:
    The tests drive a real ChitUI in a browser against a pretend printer and pretend online services on your own computer.
    They never contact a real printer or spend credits. Screenshots are saved to `test-results/`. The assistant tests need
    uv, or `CHITUI_MCP_PYTHON` set to a Python 3.11 or newer that has FastMCP.
+
+   GitHub also runs them on every push and pull request, on Linux and Windows. When one fails, its page there offers
+   screenshots and a recording to download; `playwright show-trace trace.zip` plays the recording.
 
 ## 🙏 Thanks
 
