@@ -1,0 +1,58 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Python ${{ matrix.python }} on ${{ matrix.system }}
+    # A pull request from this repository was already tested when its branch was pushed.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-latest]
+        python: ["3.10", "3.13", "3.14"]  # 3.10 is what the Docker image uses
+        include:
+          - system: windows-latest
+            python: "3.13"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install ffmpeg for the camera tests
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install ChitUI and the test tools
+        run: pip install -r requirements-dev.txt uv
+
+      - name: Install the browser
+        run: playwright install --with-deps --only-shell chromium
+
+      - name: Prepare the MCP server
+        run: uv sync --script chitui_mcp.py
+
+      - name: Run the tests
+        run: pytest -n 3 -rs --durations=5 --tracing retain-on-failure
+
+      - name: Keep screenshots and recordings of what failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: failed-${{ matrix.system }}-${{ matrix.python }}
+          path: test-results
+          retention-days: 7
