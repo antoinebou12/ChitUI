@@ -17,9 +17,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Optional: Install netifaces for better network interface detection
-RUN pip install --no-cache-dir netifaces
-
 # For AI assistants: uv runs the MCP server, which needs a newer Python than this image has
 COPY chitui_mcp.py .
 RUN pip install --no-cache-dir uv && uv sync --script chitui_mcp.py \

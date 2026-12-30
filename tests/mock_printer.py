@@ -32,9 +32,10 @@ BOARD = "000000000001d354"
 FOLDERS = {"/media/mmcblk0p3": "/local", "/media/sda1": "/usb"}
 
 
-# Test processes that run side by side (pytest -n 3) each get a pretend printer of their own.
-HOST = f"127.0.0.{int(os.environ.get('PYTEST_XDIST_WORKER', 'gw0')[2:]) + 1}"
-OTHER_HOST = HOST.replace("0.0.", "0.1.")
+# Test processes that run side by side (pytest -n 3), and separate runs of them, each get a pretend printer of their own.
+RUN = int(os.environ.get("PYTEST_XDIST_TESTRUNUID", "0")[:6], 16) % 250
+WORKER = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:]) + 1
+HOST, OTHER_HOST = f"127.{RUN}.0.{WORKER}", f"127.{RUN}.1.{WORKER}"
 
 
 class OneRequest:

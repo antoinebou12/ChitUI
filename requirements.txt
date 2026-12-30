@@ -6,11 +6,11 @@ flask-wtf==1.2.1
 flask-swagger-ui==4.11.1
 flask-sqlalchemy==3.1.1
 flask-migrate==4.0.5
-gevent==24.2.1
+gevent==25.9.1
 gevent-websocket==0.10.1
 
 # API and Documentation
-pyyaml==6.0.1
+pyyaml==6.0.3
 marshmallow==3.20.1
 apispec==6.3.0
 
@@ -20,10 +20,10 @@ websocket-client==1.6.4
 requests==2.31.0
 
 # Database
-sqlalchemy==2.0.27
+sqlalchemy==2.0.46
 alembic==1.13.1
 pymysql==1.1.0  # For MySQL support
-psycopg2-binary==2.9.9  # For PostgreSQL support
+psycopg2-binary==2.9.11  # For PostgreSQL support
 
 # CLI and Console
 typer[all]==0.9.0
@@ -60,7 +60,7 @@ apscheduler
 
 alive-progress==3.1.4
 scapy==2.5.0
-netifaces
+psutil  # which networks to look for printers on
 
 livereload
 flask

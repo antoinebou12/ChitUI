@@ -8,7 +8,7 @@ from threading import Thread
 import time
 from app import printers, upload_progress
 from app.printer_manager import (
-    discover_printers, connect_printers, connect_printer, 
+    discover_printers, get_interfaces, connect_printers, connect_printer,
     get_printer_status, get_printer_attributes, get_printer_files,
     start_print, pause_print, resume_print, stop_print, delete_file,
     set_camera_status, rename_printer, get_printer_history, set_timelapse
@@ -276,35 +276,13 @@ def lan_scan_task(timeout, socketio):
             'complete': False
         })
         
-        # Get network interfaces
-        try:
-            import netifaces
-            interfaces = []
-            for iface in netifaces.interfaces():
-                addrs = netifaces.ifaddresses(iface)
-                if netifaces.AF_INET in addrs:
-                    for addr in addrs[netifaces.AF_INET]:
-                        if 'addr' in addr and 'broadcast' in addr:
-                            interfaces.append({
-                                'name': iface,
-                                'ip': addr['addr'],
-                                'broadcast': addr['broadcast']
-                            })
-            
-            # Update progress with interface info
-            for i, iface in enumerate(interfaces):
-                socketio.emit('scan_progress', {
-                    'progress': 15 + i * 5,
-                    'details': f"Found interface: {iface['name']} ({iface['ip']})",
-                    'complete': False
-                })
-        except ImportError:
+        for i, iface in enumerate(get_interfaces()):
             socketio.emit('scan_progress', {
-                'progress': 20,
-                'details': 'Using default network configuration',
+                'progress': min(15 + i * 5, 25),
+                'details': f"Found interface: {iface['name']} ({iface['ip']})",
                 'complete': False
             })
-        
+
         # Update progress
         socketio.emit('scan_progress', {
             'progress': 30,

@@ -4,6 +4,7 @@ Printer management module for ChitUI
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 import os
@@ -18,6 +19,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import gevent
+import psutil
 import requests
 import websocket
 from loguru import logger
@@ -37,13 +39,6 @@ logging.basicConfig(
         logging.StreamHandler()
     ]
 )
-
-try:
-    import netifaces
-    _HAS_NETIFACES = True
-except ImportError:
-    _HAS_NETIFACES = False
-    logger.warning("netifaces not installed; falling back to RFC1918 subnets")
 
 # ─────────────────────────── Globals ──
 printer_lock = Lock()
@@ -110,38 +105,8 @@ def discover_printers(timeout=2):
     discovered = {}
     
     try:
-        # Get all network interfaces
-        network_interfaces = []
-        
-        try:
-            # Try using netifaces for better network interface detection
-            import netifaces
-            for iface in netifaces.interfaces():
-                addrs = netifaces.ifaddresses(iface)
-                if netifaces.AF_INET in addrs:
-                    for addr in addrs[netifaces.AF_INET]:
-                        if 'addr' in addr and 'broadcast' in addr:
-                            network_interfaces.append({
-                                'name': iface,
-                                'ip': addr['addr'],
-                                'broadcast': addr['broadcast']
-                            })
-                            logger.debug(f"Found interface: {iface} ({addr['addr']}) - broadcast: {addr['broadcast']}")
-        except ImportError:
-            # Fallback to common broadcast addresses
-            logger.info("Netifaces not available, using fallback addresses")
-            network_interfaces = [
-                {'name': 'default', 'ip': '0.0.0.0', 'broadcast': '255.255.255.255'},
-                {'name': 'subnet-0', 'ip': '0.0.0.0', 'broadcast': '192.168.0.255'},
-                {'name': 'subnet-1', 'ip': '0.0.0.0', 'broadcast': '192.168.1.255'}
-            ]
-        
-        # If no interfaces found, use default
-        if not network_interfaces:
-            network_interfaces = [
-                {'name': 'default', 'ip': '0.0.0.0', 'broadcast': '255.255.255.255'}
-            ]
-        
+        network_interfaces = get_interfaces()
+
         # Also perform a direct scan to the specific printer IP if provided as environment variable
         specific_ip = os.environ.get('PRINTER_IP')
         if specific_ip:
@@ -1117,36 +1082,18 @@ def remove_printer(printer_id: str) -> bool:
         logger.error(f"Error removing printer {printer_id}: {e}")
         return False
     
-def get_interfaces() -> List[Dict[str,str]]:
-    """
-    Try netifaces for true broadcast addresses; 
-    otherwise auto-derive from your host’s LAN IPs.
-    """
-    try:
-        import netifaces
-        interfaces = []
-        for iface in netifaces.interfaces():
-            addrs = netifaces.ifaddresses(iface).get(netifaces.AF_INET, [])
-            for addr in addrs:
-                if addr.get('broadcast'):
-                    interfaces.append({
-                        'name': iface,
-                        'ip': addr['addr'],
-                        'broadcast': addr['broadcast']
-                    })
-        if interfaces:
-            return interfaces
-    except Exception:
-        pass
-
-    # Fallback: probe any RFC1918 class-C you’re on
-    host_ips = socket.gethostbyname_ex(socket.gethostname())[2]
-    subnets = {
-        ip.rsplit('.',1)[0] + '.255'
-        for ip in host_ips
-        if ip.startswith(('10.', '192.168.', '172.'))
-    }
-    return [{'name': 'auto', 'ip': '0.0.0.0', 'broadcast': bc} for bc in subnets]
+def get_interfaces() -> List[Dict[str, str]]:
+    """The networks this computer is on: name, its own address there, and the address that reaches every device."""
+    found, adapters = [], psutil.net_if_stats()
+    for name, addresses in psutil.net_if_addrs().items():
+        for address in addresses:
+            connected = name not in adapters or adapters[name].isup
+            if address.family != socket.AF_INET or not address.netmask or not connected:
+                continue
+            network = ipaddress.ip_interface(f"{address.address}/{address.netmask}").network
+            if network.prefixlen < 31 and not network.is_loopback:  # others have nobody to ask
+                found.append({'name': name, 'ip': address.address, 'broadcast': str(network.broadcast_address)})
+    return found or [{'name': 'default', 'ip': '0.0.0.0', 'broadcast': '255.255.255.255'}]
 
 
 def scan_broadcast(iface: Dict[str,str], timeout: float, discovered: Dict[str,str], lock: threading.Lock):

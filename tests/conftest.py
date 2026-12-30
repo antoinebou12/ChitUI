@@ -21,7 +21,13 @@ import pytest
 import requests
 import trimesh
 from PIL import Image, ImageDraw, ImageFilter
-from playwright.sync_api import expect
+
+try:
+    import pytest_playwright  # noqa: F401
+    from playwright.sync_api import expect
+except ImportError:
+    pytest.exit("The tests need Playwright. Run these first:\n"
+                "    pip install -r requirements-dev.txt\n    playwright install chromium", returncode=4)
 
 # ChitUI writes a debug log to the current folder unless logging is already set up.
 logging.getLogger().addHandler(logging.NullHandler())
