@@ -171,7 +171,8 @@ function drawHead(p) {
   const printing = online(p) && p.machine_status === 'PRINTING';
   if (unchanged($('#head'), p.name, p.brand, p.model, p.icon, describe(p))) return;
   $('#head').replaceChildren(picture(p),
-    el('div', {}, el('h1', { id: 'printerName' }, p.name), el('div', { class: 'hint' }, `${p.brand} ${p.model}`), stateLabel(p)),
+    el('div', {}, el('h1', { id: 'printerName' }, p.name), el('div', { class: 'hint' }, `${p.brand} ${p.model}`), stateLabel(p),
+      online(p) ? null : el('div', { class: 'hint' }, 'ChitUI connects by itself as soon as it is on. If its address has changed, use Find printers.')),
     el('div', { class: 'dropdown' },
       el('button', { type: 'button', class: 'icon-button', 'data-bs-toggle': 'dropdown', 'aria-label': 'Printer options' }, icon('three-dots-vertical')),
       el('ul', { class: 'dropdown-menu dropdown-menu-end' },
@@ -228,7 +229,7 @@ function drawFiles(loading = true) {
   box.replaceChildren(
     el('header', {}, el('h2', {}, 'Files'),
       p.health?.usb ? el('div', { class: 'choice choice-small', role: 'group', 'aria-label': 'Storage' }, storage('/local', 'Printer'), storage('/usb', 'USB drive')) : null,
-      el('label', { class: 'btn btn-quiet', for: 'uploadFile', tabindex: '0', role: 'button', on: { keydown: (e) => { if (e.key === 'Enter' || e.key === ' ') input.click(); } } }, 'Upload a sliced file'), input),
+      !online(p) ? null : [el('label', { class: 'btn btn-quiet', for: 'uploadFile', tabindex: '0', role: 'button', on: { keydown: (e) => { if (e.key === 'Enter' || e.key === ' ') input.click(); } } }, 'Upload a sliced file'), input]),
     ...active.map((u) => el('div', { class: 'sending', data: { upload: u.id } },
       el('span', { role: 'status' }, u.status === 'checking' ? `The printer is checking ${u.filename}` : `Sending ${u.filename}`),
       u.status === 'checking' ? null : el('button', { type: 'button', class: 'btn btn-quiet', 'aria-label': `Cancel sending ${u.filename}`, on: { click: () => cancel(u) } }, 'Cancel'),
@@ -236,7 +237,7 @@ function drawFiles(loading = true) {
     deeper ? el('button', { type: 'button', class: 'folder-up', on: { click: () => open(place.split('/').slice(0, -1).join('/')) } }, icon('arrow-left'), baseName(place)) : '',
     files.length
       ? el('ul', { class: 'rows', id: 'filesList' }, files.map(fileRow))
-      : el('p', { class: 'hint', id: 'filesList' }, !listed && loading && online(p)
+      : el('p', { class: 'hint', id: 'filesList' }, !online(p) ? 'They appear here when the printer is on.' : !listed && loading
         ? 'Asking the printer for its files.'
         : deeper ? 'No sliced files in this folder.' : place === '/usb' ? 'No sliced files on the USB drive.' : 'No files here yet. Drop a .goo, .ctb or .prz file on this page, or send a model from Studio.'));
 }

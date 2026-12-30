@@ -116,9 +116,16 @@ class MockPrinter:
             threading.Thread(target=work, daemon=True).start()
         return self
 
-    def stop(self):
+    def stop(self, politely=False):
+        """Switch it off, `politely` with a goodbye to whoever is connected. `start` switches it on again."""
         self._udp.close()
         self._http.shutdown()
+        self._http.server_close()
+        for client in list(self._clients):
+            try:
+                client.close() if politely else client.sock.shutdown(socket.SHUT_RDWR)
+            except (ConnectionClosed, OSError):
+                pass
 
     # ── What a print looks like from outside ────────────────
     def print_layer(self, layer: int, total: int = 100, status: int = 3):

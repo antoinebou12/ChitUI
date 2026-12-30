@@ -29,7 +29,7 @@ websockets = {}
 upload_progress = {}
 
 from app.models import JobStatus, db, User, PrintJob, SystemSetting
-from app.printer_manager import start_print  # needed for scheduler
+from app.printer_manager import reconnect_printers, start_print  # needed for scheduler
 
 def create_app(config=None):
     """Create and configure the Flask application."""
@@ -100,8 +100,9 @@ def create_app(config=None):
         db.create_all()
         _create_admin_user(config)
         _load_system_settings(config)
-        _schedule_existing_jobs()
         notify.use_file(data_folder() / "notify.json")
+        reconnect_printers(data_folder() / "printers.json")
+        _schedule_existing_jobs()
         # Store a single startup timestamp so health/u
         current_app.config.setdefault('_start_time', datetime.utcnow().timestamp())
 

@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -37,14 +38,13 @@ SHOTS = HERE.parent / "test-results"
 expect.set_options(timeout=20_000)  # slicing and 3D in software take a while on a busy computer
 
 
-@pytest.fixture(scope="session")
-def server(tmp_path_factory):
-    """(address, folder) of a running ChitUI that shares nothing with the real one."""
-    folder = tmp_path_factory.mktemp("chitui")
+@contextmanager
+def running_chitui(folder):
+    """The address of a ChitUI that keeps everything in this folder and shares nothing with the real one."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    log = open(folder / "server.log", "wb")
+    log = open(folder / "server.log", "ab")
     process = subprocess.Popen([sys.executable, str(HERE / "server.py"), str(port), str(folder)],
                                cwd=folder, stdin=subprocess.PIPE, stdout=log, stderr=log)
     address = f"http://127.0.0.1:{port}"
@@ -57,13 +57,29 @@ def server(tmp_path_factory):
             if process.poll() is not None or time.time() > deadline:
                 pytest.fail("ChitUI did not start:\n" + (folder / "server.log").read_text("utf-8", "replace")[-3000:])
             time.sleep(0.3)
-    yield address, folder
-    process.stdin.close()  # the server stops by itself when this closes
     try:
-        process.wait(10)
-    except subprocess.TimeoutExpired:
-        process.kill()
-    log.close()
+        yield address
+    finally:
+        process.stdin.close()  # the server stops by itself when this closes
+        try:
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        log.close()
+
+
+@pytest.fixture(scope="session")
+def start_chitui():
+    """For tests that stop ChitUI and start it again: `with start_chitui(folder) as address:`"""
+    return running_chitui
+
+
+@pytest.fixture(scope="session")
+def server(tmp_path_factory):
+    """(address, folder) of the ChitUI that most tests use."""
+    folder = tmp_path_factory.mktemp("chitui")
+    with running_chitui(folder) as address:
+        yield address, folder
 
 
 @pytest.fixture(scope="session")

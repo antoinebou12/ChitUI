@@ -10,7 +10,7 @@ A modern web UI for managing Chitubox SDCP 3.0-compatible resin 3D printers.
 - **🎨 Your choice of 3D generator** - Free on your own computer, or [Meshy, Tripo or Hunyuan3D](#-studio) with your own API key. If the online one fails, your computer steps in
 - **🔪 Built-in slicer** - Supports, copies, print time and resin use, with a picture of every layer before you print
 - **🤖 Works with AI assistants** - Give Claude or another assistant ChitUI's address and it can go [from an idea to a print](#-ai-assistants-mcp)
-- **🔍 Smart Discovery** - Automatically detect SDCP-compatible printers on your local network
+- **🔍 Smart Discovery** - Find SDCP-compatible printers on your local network once. ChitUI remembers them and connects whenever they are on
 - **📊 Real-time Monitoring** - Track print progress, status, and parameters with live updates
 - **📁 File Management** - Files on the printer and its USB drive, with folders, downloads, previews, print time and resin
 - **🩺 Condition and history** - Release film wear, screen hours, free storage, and past prints with the reason they failed
@@ -106,7 +106,7 @@ docker run --rm --name chitui --net=host \
        network_mode: host
        volumes:
          - ./instance:/app/instance  # accounts and settings
-         - ./data:/app/data          # models, previews, API keys and access keys
+         - ./data:/app/data          # printers, models, previews, API keys and access keys
          - ./backups:/app/backups    # a copy of the accounts and settings, made every day
          - ./config:/app/config
          - ./uploads:/app/uploads
@@ -133,7 +133,7 @@ git pull
 docker-compose up -d --build
 ```
 
-Accounts, settings and models stay in the folders next to `docker-compose.yml`. `ADMIN_PASSWORD` only counts the first time,
+Accounts, settings, printers and models stay in the folders next to `docker-compose.yml`. `ADMIN_PASSWORD` only counts the first time,
 when the account is made. Later, change the password under **Your account**.
 
 **Does your container not have the `instance` folder yet?** Then the accounts are still inside it, and an update would
@@ -350,14 +350,19 @@ over on a USB drive.
    - Check if UDP port 3000 is not blocked by your firewall
    - Try adding printers manually using their IP addresses
 
-2. **Camera streaming not working**:
+2. **A printer stays offline although it is on**:
+   - Its address has probably changed. Press **Find printers**, or add it by its new address
+   - To prevent that, let your router always give the printer the same address
+   - ChitUI keeps your printers in `data/printers.json`. The daily backup does not include this file
+
+3. **Camera streaming not working**:
    - Verify that your printer model has a built-in camera
    - Install ffmpeg on the computer that runs ChitUI
    - Close other apps that show the camera: most printers allow one viewer. ChitUI shares its stream between browsers
    - Ensure the printer firmware is up to date
    - Check if the camera is enabled in the printer settings
 
-3. **File uploads failing**:
+4. **File uploads failing**:
    - Check the ChitUI logs for detailed error information
    - Ensure the file type is supported (.ctb, .goo, .prz)
    - Verify that the uploads directory is writable

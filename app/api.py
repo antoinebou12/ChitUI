@@ -445,13 +445,16 @@ def api_create_job():
         return make_error("INVALID_INPUT", err.messages, 400)
 
     try:
+        # The database keeps no time zone, so a restart would take this for the time here.
+        when = payload["datetime"]
+        when = when.astimezone().replace(tzinfo=None) if when.tzinfo else when
         job = PrintJob(
             id=str(uuid.uuid4()),
             printer_id=payload["printer_id"],
             user_id=current_user.id,
             file_name=payload["filename"],
             status=JobStatus.QUEUED,
-            scheduled=payload["datetime"],
+            scheduled=when,
         )
         db.session.add(job)
         db.session.commit()

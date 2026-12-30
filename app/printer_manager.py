@@ -14,6 +14,7 @@ import subprocess
 import time
 import uuid
 from collections import defaultdict
+from pathlib import Path
 from threading import Lock, Thread
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -25,7 +26,7 @@ import websocket
 from loguru import logger
 import threading
 
-from app import notify, printers, websockets, upload_progress
+from app import known_printers, notify, printers, websockets, upload_progress
 from app.constants import (CAMERA_ENABLED_MODELS, CMD, MACHINE_STATUS, PARTS, PRINT_CAUSE, PRINT_STATUS,
                            PRINTER_ICONS, START_REFUSED, TASK_STATUS)
 
@@ -39,16 +40,20 @@ logging.basicConfig(
         logging.StreamHandler()
     ]
 )
+# It would report every attempt to reach a printer that is off: 40,000 lines a day. _ws_error does it once.
+logging.getLogger("websocket").setLevel(logging.CRITICAL)
 
 # ─────────────────────────── Globals ──
 printer_lock = Lock()
 job_queues: Dict[str, List[str]] = defaultdict(list)  # printer_id → queue of filenames
+unreachable: set[str] = set()  # printers whose silence is in the log already
 
 WS_PORTS = (3030, 3031)  # Elegoo 14 K listens on 3031
 UDP_DISCOVERY_PORT = 3000
 UDP_LISTEN_PORT = 54781
 UDP_MSG = b"M99999"
 WS_TIMEOUT = 6
+TRY_AGAIN_S = 5  # after a connection ended or could not be made
 STAYS_BUSY_S = 45  # after a transfer, printers refuse to start a print for about 15 seconds
 ASK_AGAIN_S = 3
 SOCKET_TIMEOUT = 2
@@ -183,11 +188,18 @@ def scan_interface(interface: Dict[str, str],
         logger.warning(f"Socket error on {interface_name}: {e}")
 
 def discover_printer_by_ip(ip: str, timeout: float = DEFAULT_TIMEOUT) -> Dict[str, Any]:
-    """
-    (Your original direct-IP logic, unchanged)
-    """
+    """Ask this one address which printer it is, and keep the answer."""
     logger.info(f"Attempting direct discovery for printer at {ip}")
-    discovered = {}
+    answer = who_is_at(ip, timeout)
+    if not answer:
+        return {}
+    pid, data, addr = answer
+    logger.info(f"Directly discovered {pid} at {addr[0]}")
+    return {pid: save_discovered_printer(data, addr)}
+
+
+def who_is_at(ip: str, timeout: float = DEFAULT_TIMEOUT) -> Optional[tuple]:
+    """The mainboard ID of the printer at this address, with its whole answer and where that came from."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.settimeout(timeout)
@@ -199,14 +211,12 @@ def discover_printer_by_ip(ip: str, timeout: float = DEFAULT_TIMEOUT) -> Dict[st
                     j.get('Data', {}).get('MainboardID')
                     or j.get('Data', {}).get('Attributes', {}).get('MainboardID')
                 )
-                if pid:
-                    logger.info(f"Directly discovered {pid} at {addr[0]}")
-                    discovered[pid] = save_discovered_printer(data, addr)
+                return (pid, data, addr) if pid else None
             except socket.timeout:
                 logger.warning(f"No response from {ip}")
     except Exception as e:
         logger.error(f"Direct discovery error for {ip}: {e}")
-    return discovered
+    return None
 
 
 JOB_FIELDS = ("machine_status", "print_status", "print_progress", "current_file", "remain_time",
@@ -345,6 +355,13 @@ def save_discovered_printer(data, addr=None):
             }
             return minimal_printer
         return None
+
+
+def stand_in_id(ip: str) -> str:
+    """For a printer that does not say who it is, because it is off."""
+    return hashlib.md5(ip.encode()).hexdigest()
+
+
 def add_printer_manually(name: str, ip: str, model: str = "unknown", brand: str = "unknown") -> Dict[str, Any]:
     """Manually add a printer when UDP broadcast is disabled."""
     # Requests are addressed by mainboard ID, so ask this one address for it first.
@@ -353,7 +370,7 @@ def add_printer_manually(name: str, ip: str, model: str = "unknown", brand: str 
         Thread(target=connect_printer, args=(found["id"],), daemon=True).start()
         return found
 
-    pid = hashlib.md5(ip.encode()).hexdigest()
+    pid = stand_in_id(ip)
 
     printer: Dict[str, Any] = {
         "id": pid,
@@ -398,52 +415,72 @@ def add_printer_manually(name: str, ip: str, model: str = "unknown", brand: str 
 # Connection & WebSocket handlers
 # ----------------------------------------------------------------------------
 
+def reconnect_printers(file: Path) -> None:
+    """At the start: bring back the printers in this file. One that is off is tried again until it answers."""
+    for pid, printer in known_printers.recall(file).items():
+        printer.update(status="disconnected", files={}, last_seen=None)
+        add_printer_defaults(pid, printer)
+        printers[pid] = printer
+    connect_printers()
+
+
 def connect_printer(pid: str) -> bool:
     """Connect to a specific printer by ID."""
     if pid not in printers:
         logger.error(f"Unknown printer {pid}")
         return False
-    
+    known_printers.remember()  # every new printer and every new address comes past here
+
     printer = printers[pid]
     current = websockets.get(pid)
     if current:
         if f"//{printer['ip']}:" in current.url:
             return True  # already connected, or retrying by itself
+        del websockets[pid]
         current.close()
 
     logger.info(f"Connecting to printer: {printer['name']} ({printer['ip']})")
     
     websocket.setdefaulttimeout(WS_TIMEOUT)
-    
-    for port in WS_PORTS:
-        url = f"ws://{printer['ip']}:{port}/websocket"
-        logger.info(f"▶ Trying connection on {url}")
-        
-        try:
-            ws = websocket.WebSocketApp(
-                url,
-                on_open=lambda *_: _ws_open(pid),
-                on_message=lambda _, msg: _ws_message(pid, msg),
-                on_close=lambda _, c, m: _ws_close(pid, c, m),
-                on_error=lambda app, err: _ws_error(pid, err, app),
-            )
-            websockets[pid] = ws
-            Thread(target=lambda: ws.run_forever(reconnect=5, ping_interval=60, ping_timeout=30), daemon=True).start()
-            return True
-        except OSError as exc:
-            logger.warning(f"Port {port} failed: {exc}")
-            continue
-    
-    logger.error(f"All WS ports failed for {printer['name']} ({printer['ip']})")
-    return False
+    ws = websockets[pid] = _connection(pid, WS_PORTS[0])
+    Thread(target=_stay_connected, args=(pid, ws), daemon=True).start()
+    return True
+
+
+def _connection(pid: str, port: int) -> websocket.WebSocketApp:
+    return websocket.WebSocketApp(
+        f"ws://{printers[pid]['ip']}:{port}/websocket",
+        on_open=lambda app: _ws_open(pid, app),
+        on_message=lambda _, msg: _ws_message(pid, msg),
+        on_close=lambda app, c, m: _ws_close(pid, c, m, app),
+        on_error=lambda app, err: _ws_error(pid, err, app),
+    )
+
+
+def _stay_connected(pid: str, ws: websocket.WebSocketApp) -> None:
+    """
+    Connect, and again whenever the connection ends, until the printer is removed or has another address.
+
+    The library can try again by itself, but not after the printer closed the connection, and it does not say
+    when it lost one. Its connections cannot be used twice either.
+    """
+    while websockets.get(pid) is ws:
+        ws.run_forever(ping_interval=60, ping_timeout=30)
+        time.sleep(TRY_AGAIN_S)
+        with printer_lock:
+            if pid not in printers or websockets.get(pid) is not ws:
+                return
+            ws = websockets[pid] = _connection(pid, urlparse(ws.url).port)
 
 
 # — WebSocket event callbacks —
 
-def _ws_open(pid: str):
+def _ws_open(pid: str, ws: websocket.WebSocketApp):
     """WebSocket open event handler."""
     if pid not in printers:  # removed while connecting
+        ws.close()
         return
+    unreachable.discard(pid)
     with printer_lock:
         printers[pid]["status"] = "connected"
         printers[pid].pop("shares_files", None)
@@ -451,16 +488,50 @@ def _ws_open(pid: str):
         printers[pid]["last_seen"] = time.time()
     
     logger.info(f"WS connected: {printers[pid]['name']}")
-    
+    from app import socketio
+    socketio.emit("printers", printers)  # an open page asks for its files and past prints now
+    Thread(target=_check_identity, args=(pid, ws), daemon=True).start()
+
     # Request initial status and attributes
     _ws_send(pid, "STATUS")
     _ws_send(pid, "ATTRIBUTES")
     get_printer_files(pid)
 
 
-def _ws_close(pid: str, code: int, msg: str):
+def _check_identity(pid: str, ws: websocket.WebSocketApp):
+    """
+    Make sure that this is the printer we think it is.
+
+    Its address may belong to another printer by now. And one that was added while it was off only has a
+    stand-in ID, which it does not listen to.
+    """
+    ip = printers[pid]["ip"]
+    answer = who_is_at(ip)
+    if not answer or answer[0] == pid or websockets.get(pid) is not ws or pid not in printers:
+        return
+    there, data, addr = answer
+    came_from = printers.get(there, {}).get("ip")
+    logger.warning(f"The printer at {ip} is {there}, not {pid}")
+    if pid == stand_in_id(ip):
+        remove_printer(pid)
+    else:
+        del websockets[pid]
+        ws.close()
+        printers[pid]["status"] = "disconnected"
+    save_discovered_printer(data, addr)
+    connect_printer(there)
+    if pid in printers and came_from not in (None, ip):
+        printers[pid]["ip"] = came_from  # often the two have swapped. If not, that is noticed there.
+        connect_printer(pid)
+    from app import socketio
+    socketio.emit("printers", printers)
+
+
+def _ws_close(pid: str, code: int, msg: str, ws: websocket.WebSocketApp):
     """WebSocket close event handler."""
-    if pid not in printers:  # removed by the user
+    if pid not in printers or websockets.get(pid) is not ws:  # removed by the user, or connected elsewhere by now
+        return
+    if printers[pid]["status"] != "connected":  # just another attempt that failed
         return
     with printer_lock:
         printers[pid]["status"] = "disconnected"
@@ -471,7 +542,9 @@ def _ws_close(pid: str, code: int, msg: str):
 
 def _ws_error(pid: str, err: Exception, ws: Optional[websocket.WebSocketApp] = None):
     """WebSocket error event handler."""
-    logger.error(f"WS error for {pid}: {err}")
+    if pid not in unreachable:
+        logger.error(f"WS error for {pid}: {err}. Trying again until it answers.")
+        unreachable.add(pid)
     if ws and isinstance(err, ConnectionRefusedError):
         # Somebody is home, but not at this door: the next try, a few seconds from now, uses the other port.
         port = urlparse(ws.url).port
@@ -911,7 +984,8 @@ def rename_printer(pid: str, new_name: str) -> bool:
     if result and pid in printers:
         with printer_lock:
             printers[pid]['name'] = new_name
-    
+        known_printers.remember()
+
     return result
 
 
@@ -1061,12 +1135,11 @@ def remove_printer(printer_id: str) -> bool:
             return False
             
         # Close any active WebSocket connection
-        if printer_id in websockets:
+        if ws := websockets.pop(printer_id, None):
             try:
-                websockets[printer_id].close()
+                ws.close()
             except Exception as ws_err:
                 logger.warning(f"Error closing WebSocket for printer {printer_id}: {ws_err}")
-            del websockets[printer_id]
         
         # Remove from any job queues
         if printer_id in job_queues:
@@ -1077,7 +1150,8 @@ def remove_printer(printer_id: str) -> bool:
         
         # Remove printer from in-memory registry
         del printers[printer_id]
-        
+        known_printers.remember()
+
         logger.info(f"Printer {printer_name} (ID: {printer_id}) removed successfully")
         
         # Emit socket event
