@@ -22,6 +22,7 @@ jobs:
         include:
           - system: windows-latest
             python: "3.13"
+            at_once: 2  # three browsers drawing in 3D are too much for it
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,7 +48,7 @@ jobs:
         run: uv sync --script chitui_mcp.py
 
       - name: Run the tests
-        run: pytest -n 3 -rs --durations=5 --tracing retain-on-failure
+        run: pytest -n ${{ matrix.at_once || 3 }} -rs --durations=5 --tracing retain-on-failure
 
       - name: Keep screenshots and recordings of what failed
         if: failure()

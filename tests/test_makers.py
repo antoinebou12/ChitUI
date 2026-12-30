@@ -165,18 +165,22 @@ def test_a_hiccup_does_not_order_twice(workshop, files, maker):
 
 
 def test_cancelling_withdraws_the_order(workshop, files, server):
-    workshop.connect("meshy", "good-key")
+    workshop.connect("meshy", "slow-key")
     before = len(workshop.orders("withdraw"))
     job = workshop.start(files / "coin.png", maker="meshy")["data"]
-    while not workshop.api.get(f"{server[0]}/api/studio/jobs/{job['id']}").json()["data"]["message"].endswith("sculpting the shape"):
-        time.sleep(0.05)
+
+    def wait_until(what, true):
+        for _ in range(600):
+            now = workshop.api.get(f"{server[0]}/api/studio/jobs/{job['id']}").json()["data"]
+            if true(now[what]):
+                return now[what]
+            time.sleep(0.05)
+        raise AssertionError(f"still {now}")
+
+    wait_until("message", lambda message: message.endswith("sculpting the shape"))
     workshop.api.post(f"{server[0]}/api/studio/jobs/{job['id']}/cancel")
-    for _ in range(50):
-        if len(workshop.orders("withdraw")) > before:
-            break
-        time.sleep(0.1)
+    assert wait_until("state", lambda state: state != "running") == "cancelled"
     assert len(workshop.orders("withdraw")) == before + 1
-    assert workshop.api.get(f"{server[0]}/api/studio/jobs/{job['id']}").json()["data"]["state"] == "cancelled"
 
 
 def test_nothing_is_sent_out_unless_asked(workshop, files):

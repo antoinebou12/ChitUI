@@ -2,6 +2,7 @@
 import base64
 import io
 import re
+from datetime import datetime, timedelta
 
 import pytest
 from PIL import Image
@@ -252,13 +253,21 @@ def test_slice_and_look_through_the_layers(studio, files, shot):
 def test_play_the_print_from_the_plate_up(studio, files):
     upload(studio, files / "pawn.stl")
     slice_model(studio, "0.1")
-    studio.get_by_role("slider").fill("1")
+    slider = studio.get_by_role("slider")
+    slider.fill("1")
+    studio.clock.install()  # from here on time only passes when told, however slow the computer is
+    studio.clock.pause_at(datetime.now() + timedelta(seconds=30))
     studio.get_by_role("button", name="Play").click()
-    studio.wait_for_function("document.querySelector('#layerSlider').value > 60")
+    studio.clock.run_for(2000)
+    stopped = int(slider.input_value())
+    assert 60 < stopped < 200
     studio.get_by_role("button", name="Pause").click()
-    stopped = studio.get_by_role("slider").input_value()
-    studio.wait_for_timeout(300)
-    assert studio.get_by_role("slider").input_value() == stopped
+    studio.clock.run_for(2000)
+    assert int(slider.input_value()) == stopped
+    studio.get_by_role("button", name="Play").click()
+    studio.clock.run_for(10_000)
+    assert slider.input_value() == slider.get_attribute("max")
+    expect(studio.get_by_role("button", name="Play")).to_be_visible()  # it stops at the top
     # Clicking the outline beside the slider jumps there.
     studio.locator("#layerProfile").click(position={"x": 10, "y": 5})
     assert int(studio.get_by_role("slider").input_value()) > 370

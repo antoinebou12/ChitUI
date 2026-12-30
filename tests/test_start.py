@@ -44,7 +44,7 @@ def test_messages_from_other_threads_arrive_at_once():
     threading.Thread(target=serve, daemon=True).start()
     arrived = []
     page = socketio.Client()
-    page.on("upload", lambda message: arrived.append((message["progress"], time.time() - message["sent"])))
+    page.on("upload", lambda message: arrived.append(message["progress"]))
     for attempt in range(50):
         with socket.socket() as probe:
             if probe.connect_ex(("127.0.0.1", port)) == 0:
@@ -54,13 +54,16 @@ def test_messages_from_other_threads_arrive_at_once():
     message = {}
     for progress in range(5):
         time.sleep(0.5)  # long enough for the server to doze off
-        message.update(progress=progress, sent=time.time())
+        message["progress"] = progress
         live.emit("upload", message)
     message["progress"] = "changed later"
-    time.sleep(1.5)
+    for _ in range(150):  # less than the 25 seconds after which the page itself would wake the server
+        if len(arrived) == 5:
+            break
+        time.sleep(0.1)
+    in_time = list(arrived)
     page.disconnect()
-    assert [progress for progress, _ in arrived] == [0, 1, 2, 3, 4]
-    assert max(late for _, late in arrived) < 1
+    assert in_time == [0, 1, 2, 3, 4]
 
 
 def test_printers_are_looked_for_on_every_connected_network(monkeypatch):

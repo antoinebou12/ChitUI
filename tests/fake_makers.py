@@ -22,7 +22,7 @@ from PIL import Image
 
 from app.studio.providers import Hunyuan
 
-KEYS = {"good-key", "empty-key", "unsure-key", "prude-key"}
+KEYS = {"good-key", "empty-key", "unsure-key", "slow-key", "prude-key"}
 
 
 def _teapot() -> bytes:
@@ -47,11 +47,11 @@ class FakeMakers:
             fh.write(json.dumps({"maker": maker, "what": what, **facts}) + "\n")
 
     def _state(self, task: str, key: str) -> str:
-        """running, hiccup or done"""
+        """running, hiccup or done. With the slow key it is never done."""
         n = self.asked[task] = self.asked.get(task, 0) + 1
         if key == "unsure-key" and n in (2, 3):
             return "hiccup"
-        return "done" if n > (5 if key == "unsure-key" else 3) else "running"
+        return "done" if key != "slow-key" and n > (5 if key == "unsure-key" else 3) else "running"
 
     def download(self, url: str, options: dict) -> bytes | None:
         if url in ("https://assets.meshy.ai/a/model.glb", "https://cdn.tripo3d.ai/a/model.glb",
