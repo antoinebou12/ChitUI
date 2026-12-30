@@ -91,7 +91,7 @@ class MockPrinter:
         self.full = False           # refuses the first part of an upload
         self.damages = None         # error code to report for files that arrive
         self.slow = 0               # seconds per part of an upload
-        self.checks_for = 0.5       # seconds it checks a file that arrived
+        self.keeps_checking = False  # a file that arrived, until this is switched off
         self.locked: set[str] = set()  # files that cannot be deleted, although it says they are
         self.silent: set[int] = set()  # commands without an answer
         self.shares = True          # whether the web server hands out files
@@ -266,7 +266,9 @@ class MockPrinter:
         body = bytes(self._uploads.pop(uuid))
         self._checking, self.machine_status = f"{uuid}_{name}", [2, 8]
         self.broadcast_status()
-        time.sleep(self.checks_for)
+        time.sleep(0.5)
+        while self.keeps_checking:
+            time.sleep(0.05)
         problem = self.damages or (0 if hashlib.md5(body).hexdigest() == checksum else 1)
         if not problem:
             self.files[name] = body

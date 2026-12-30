@@ -308,10 +308,11 @@ def test_files_on_the_printer(connected, printer, tmp_path):
 
     sliced = tmp_path / "from_disk.goo"
     sliced.write_bytes(bytes(range(256)) * 8192)  # exactly two packets, with nothing left for a third
-    printer.checks_for = 2
+    printer.keeps_checking = True
     connected.locator("#uploadFile").set_input_files(sliced)
     expect(connected.locator(".sending")).to_contain_text("The printer is checking from_disk.goo")
     connected.get_by_role("button", name="Printer", exact=True).click()  # lists the files again
+    printer.keeps_checking = False
     expect(connected.locator("#filesList li", has_text="from_disk.goo")).to_have_count(1)
     assert printer.files["from_disk.goo"] == sliced.read_bytes()  # so the unfinished copy was not listed
 

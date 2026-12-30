@@ -81,8 +81,10 @@ def fake_worker(job, command):
     """Stands in for the GPU process: same progress messages, a small shape instead of a network."""
     if "777" in command:
         raise generate.GenerateError("Only 0.3 GB of graphics memory is free and 2.0 GB is needed.")
-    for step in range(20):
-        job.report(step / 20, "Sculpting the shape")
+    step = 0
+    while step < 20 or (folder / "unfinished").exists():
+        job.report(min(step, 19) / 20, "Sculpting the shape")
+        step += 1
         time.sleep(0.1)
     trimesh.creation.annulus(8, 16, 40).export(command[3])
 

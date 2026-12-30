@@ -48,17 +48,18 @@ def test_picture_becomes_a_relief(studio, files, shot):
     assert viewer_is_drawing(studio)
 
 
-def test_picture_becomes_a_3d_object(studio, files, shot):
+def test_picture_becomes_a_3d_object(studio, files, shot, unfinished):
     studio.locator("#imageInput").set_input_files(files / "coin.png")
     studio.locator("#figureHeight").fill("45")
     studio.get_by_role("button", name="Make 3D model").click()
     expect(studio.get_by_text("Sculpting the shape")).to_be_visible()
     shot(studio, "2-generating")
+    unfinished.unlink()
     expect(studio.locator("#modelOrigin")).to_have_text("Made from a picture by AI")
     expect(studio.locator("#modelFacts")).to_contain_text("45.0 mm")
 
 
-def test_generating_can_be_cancelled(studio, files):
+def test_generating_can_be_cancelled(studio, files, unfinished):
     before = studio.locator("#library button").count()
     studio.locator("#imageInput").set_input_files(files / "coin.png")
     studio.get_by_role("button", name="Make 3D model").click()

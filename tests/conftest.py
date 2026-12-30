@@ -140,6 +140,15 @@ def printer():
 
 
 @pytest.fixture
+def unfinished(server):
+    """While this file exists, the pretend generators keep working. So a test can look on, however slow the computer is."""
+    file = server[1] / "unfinished"
+    file.touch()
+    yield file
+    file.unlink(missing_ok=True)
+
+
+@pytest.fixture
 def shot():
     SHOTS.mkdir(exist_ok=True)
 

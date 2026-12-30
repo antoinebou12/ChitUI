@@ -65,7 +65,7 @@ def test_requests_to_tencent_are_signed_as_documented():
 # ── In the browser ──────────────────────────────────────────
 
 @pytest.mark.parametrize("maker", MAKERS)
-def test_add_a_key_and_make_a_model(studio, files, workshop, shot, maker):
+def test_add_a_key_and_make_a_model(studio, files, workshop, shot, maker, unfinished):
     name = MAKERS[maker]
     studio.locator("#imageInput").set_input_files(files / "coin.png")
     studio.get_by_label("Made by").select_option(name)
@@ -93,6 +93,7 @@ def test_add_a_key_and_make_a_model(studio, files, workshop, shot, maker):
         shot(studio, "13-online-generators")
     studio.get_by_role("button", name="Make 3D model").click()
     expect(studio.get_by_text(f"{name} is sculpting the shape")).to_be_visible()
+    unfinished.unlink()
     expect(studio.locator("#modelOrigin")).to_have_text(f"Made from a picture by {name}")
     # The model arrives lying in GLB's own axes: here it stands, as high as was asked.
     expect(studio.locator("#modelFacts")).to_contain_text("30.0 × 30.0 × 60.0 mm")
@@ -164,8 +165,8 @@ def test_a_hiccup_does_not_order_twice(workshop, files, maker):
     assert len(workshop.orders()) == before + 1
 
 
-def test_cancelling_withdraws_the_order(workshop, files, server):
-    workshop.connect("meshy", "slow-key")
+def test_cancelling_withdraws_the_order(workshop, files, server, unfinished):
+    workshop.connect("meshy", "good-key")
     before = len(workshop.orders("withdraw"))
     job = workshop.start(files / "coin.png", maker="meshy")["data"]
 
