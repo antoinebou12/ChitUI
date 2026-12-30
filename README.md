@@ -82,10 +82,12 @@ A modern web UI for managing Chitubox SDCP 3.0-compatible resin 3D printers.
 ```bash
 docker build -t chitui:latest .
 docker run --rm --name chitui --net=host \
+  -v ./instance:/app/instance \
+  -v ./data:/app/data \
+  -v ./backups:/app/backups \
   -v ./config:/app/config \
   -v ./uploads:/app/uploads \
   -v ./logs:/app/logs \
-  -v ./data:/app/data \
   -e ADMIN_PASSWORD=yourpassword \
   chitui:latest
 ```
@@ -103,10 +105,12 @@ docker run --rm --name chitui --net=host \
        container_name: chitui
        network_mode: host
        volumes:
+         - ./instance:/app/instance  # accounts and settings
+         - ./data:/app/data          # models, previews, API keys and access keys
+         - ./backups:/app/backups    # a copy of the accounts and settings, made every day
          - ./config:/app/config
          - ./uploads:/app/uploads
          - ./logs:/app/logs
-         - ./data:/app/data
        environment:
          - PORT=54780
          - HOST=0.0.0.0
@@ -121,6 +125,27 @@ docker run --rm --name chitui --net=host \
    ```bash
    docker-compose up -d
    ```
+
+#### Updating:
+
+```bash
+git pull
+docker-compose up -d --build
+```
+
+Accounts, settings and models stay in the folders next to `docker-compose.yml`. `ADMIN_PASSWORD` only counts the first time,
+when the account is made. Later, change the password under **Your account**.
+
+**Does your container not have the `instance` folder yet?** Then the accounts are still inside it, and an update would
+delete them. Copy them out first, while it runs:
+
+```bash
+docker cp chitui:/app/instance .
+```
+
+This replaces `./instance/chitui.db`. If you have that file already, it holds the accounts of a ChitUI you started without
+Docker in the same folder, so copy only if you prefer those of the container. From then on both use the same accounts. Do not
+run both at the same time.
 
 > **⚠️ Important Note:** ChitUI requires host networking for printer discovery to work properly. This is because it needs to broadcast UDP packets on your local network to find printers.
 
@@ -179,6 +204,8 @@ List the backups, and restore one by its ID:
 python main.py db backups
 python main.py db restore <ID>
 ```
+
+Restart ChitUI after restoring. With Docker, put `docker exec -it chitui` in front of these commands.
 
 ## 🧊 Studio
 

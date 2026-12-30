@@ -11,6 +11,10 @@ from pathlib import Path
 from loguru import logger
 import json
 
+from sqlalchemy.engine import make_url
+
+from app.database.db_config import get_database_url
+
 class DatabaseBackup:
     def __init__(self, config):
         """Initialize backup manager with configuration."""
@@ -19,7 +23,7 @@ class DatabaseBackup:
         self.backup_dir.mkdir(exist_ok=True)
         
         # Database URI
-        self.db_uri = config.get('database_uri', 'sqlite:///chitui.db')
+        self.db_uri = get_database_url(config)
         
         # Metadata storage
         self.metadata_file = self.backup_dir / "backup_metadata.json"
@@ -58,14 +62,7 @@ class DatabaseBackup:
     
     def _get_db_path(self):
         """Get database file path for SQLite."""
-        if self._get_db_type() == 'sqlite':
-            if self.db_uri.startswith('sqlite:///'):
-                # Relative path
-                return self.db_uri[10:]
-            elif self.db_uri.startswith('sqlite://'):
-                # Absolute path
-                return self.db_uri[9:]
-        return None
+        return make_url(self.db_uri).database if self._get_db_type() == 'sqlite' else None
     
     def create_backup(self, description=None):
         """Create a new database backup."""
@@ -206,6 +203,11 @@ class DatabaseBackup:
                 db_path = self._get_db_path()
                 if not db_path:
                     raise ValueError("Database path not found in URI")
+                
+                # Older versions saved an empty file. Restoring that would delete all accounts.
+                with gzip.open(backup_path, 'rb') as f_in:
+                    if f_in.read(16) != b"SQLite format 3\x00":
+                        raise ValueError("There is no database in this backup, so nothing was changed.")
                 
                 # Create backup of current database
                 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')

@@ -40,12 +40,12 @@ def info(
     table.add_column("Property", style="cyan")
     table.add_column("Value", style="green")
     
-    table.add_row("Database URI", config.get('database_uri', 'Not set'))
+    table.add_row("Database URI", str(engine.url))
     table.add_row("Driver", engine.driver)
     table.add_row("Dialect", engine.dialect.name)
     
     if engine.dialect.name == 'sqlite':
-        db_path = config.get('database_uri', '').replace('sqlite:///', '')
+        db_path = engine.url.database
         if db_path:
             path = Path(db_path)
             if path.exists():

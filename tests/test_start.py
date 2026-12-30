@@ -1,5 +1,7 @@
 """The program itself. The other tests start the server without main.py, so they would not notice if it did not run."""
+import gzip
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -8,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 MAIN = Path(__file__).parent.parent / "main.py"
 
@@ -85,3 +88,55 @@ def test_printers_are_looked_for_on_every_connected_network(monkeypatch):
     ]
     adapters.clear()
     assert [found["broadcast"] for found in printer_manager.get_interfaces()] == ["255.255.255.255"]
+
+
+@pytest.fixture
+def accounts(tmp_path, monkeypatch):
+    """A ChitUI folder with one account, seen from another folder. Returns a function that reads or changes its name."""
+    from app.database import db_config
+    monkeypatch.setattr(db_config, "ROOT", tmp_path / "chitui")
+    monkeypatch.delenv("DATABASE_URI", raising=False)
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    file = tmp_path / "chitui" / "instance" / "chitui.db"
+    file.parent.mkdir(parents=True)
+
+    def name(new=None):
+        with sqlite3.connect(file) as database:
+            database.execute("CREATE TABLE IF NOT EXISTS user (name)")
+            if new:
+                database.execute("DELETE FROM user")
+                database.execute("INSERT INTO user VALUES (?)", (new,))
+            found = database.execute("SELECT name FROM user").fetchall()
+        database.close()
+        return found[0][0]
+
+    name("before")
+    return name
+
+
+def test_backups_hold_the_accounts(accounts):
+    """They used to be copies of an empty file in the folder ChitUI was started from."""
+    from app.database.db_backup import DatabaseBackup
+    backups = DatabaseBackup({"backup_folder": "backups"})
+    made = backups.create_backup()
+    accounts("after")
+    assert backups.restore_backup(made["id"])
+    assert accounts() == "before"
+    assert not Path("chitui.db").exists()
+
+
+def test_an_empty_backup_deletes_nothing(accounts):
+    from app.database.db_backup import DatabaseBackup
+    backups = DatabaseBackup({"backup_folder": "backups"})
+    made = backups.create_backup()
+    with gzip.open(Path("backups") / made["filename"], "wb"):
+        pass
+    assert not backups.restore_backup(made["id"])
+    assert accounts() == "before"
+
+
+def test_docker_keeps_what_chitui_remembers():
+    [service] = yaml.safe_load((MAIN.parent / "docker-compose.yml").read_text("utf-8"))["services"].values()
+    kept = {volume.split(":")[1] for volume in service["volumes"]}
+    assert {"/app/instance", "/app/data", "/app/backups"} <= kept

@@ -7,6 +7,7 @@ services:
     container_name: chitui
     network_mode: host 
     volumes:
+      - ./instance:/app/instance  # accounts and settings
       - ./config:/app/config
       - ./logs:/app/logs
       - ./uploads:/app/uploads

@@ -1,5 +1,8 @@
 # db_config.py
+from pathlib import Path
+
 from sqlalchemy import create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker, scoped_session
 from sqlalchemy.pool import QueuePool
 from sqlalchemy.exc import SQLAlchemyError
@@ -7,9 +10,22 @@ from loguru import logger
 import time
 import os
 
+ROOT = Path(__file__).resolve().parents[2]
+
+
 def get_database_url(config):
-    """Get database URL from config or environment."""
-    return config.get('database_uri', os.environ.get('DATABASE_URI', 'sqlite:///chitui.db'))
+    """
+    The database from the config or environment, for the server, the backups and the commands alike.
+
+    A SQLite file without a full path is in instance/. Left to themselves, Flask looks there and
+    SQLAlchemy in the current folder, where it silently creates an empty one.
+    """
+    url = make_url(config.get('database_uri') or os.environ.get('DATABASE_URI') or 'sqlite:///chitui.db')
+    if url.get_backend_name() == 'sqlite' and url.database and url.database != ':memory:':
+        file = ROOT / 'instance' / url.database  # a full path stays as it is
+        file.parent.mkdir(parents=True, exist_ok=True)
+        url = url.set(database=file.as_posix())
+    return url.render_as_string(hide_password=False)
 
 def setup_db_engine(config, pool_size=10, max_overflow=20, timeout=30):
     """Set up database engine with connection pooling."""

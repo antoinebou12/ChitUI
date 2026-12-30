@@ -14,6 +14,7 @@ from flask_swagger_ui import get_swaggerui_blueprint
 from loguru import logger
 from apscheduler.schedulers.background import BackgroundScheduler
 
+from app.database.db_config import get_database_url
 from app.live import LiveSocketIO
 
 # Initialize extensions
@@ -56,7 +57,7 @@ def create_app(config=None):
     app.config['LOG_FILE'] = os.path.join(log_folder, 'chitui.log')
 
     # ── Database ─────────────────────────────────────────────────────────────
-    app.config['SQLALCHEMY_DATABASE_URI'] = config.get('database_uri', 'sqlite:///chitui.db')
+    app.config['SQLALCHEMY_DATABASE_URI'] = get_database_url(config)
     app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
     db.init_app(app)
     migrate.init_app(app, db)
