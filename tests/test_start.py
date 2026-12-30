@@ -140,3 +140,17 @@ def test_docker_keeps_what_chitui_remembers():
     [service] = yaml.safe_load((MAIN.parent / "docker-compose.yml").read_text("utf-8"))["services"].values()
     kept = {volume.split(":")[1] for volume in service["volumes"]}
     assert {"/app/instance", "/app/data", "/app/backups"} <= kept
+
+
+def test_a_reply_counts_once_it_is_stored(monkeypatch):
+    """ChitUI said the past prints had arrived before it kept them, so a busy computer could hand out the old ones."""
+    from app import printer_manager, socketio, transfer
+    monkeypatch.setattr(socketio, "emit", lambda *_, **__: None)  # there is no server here
+    printer = {"name": "Test", "ip": "127.0.0.1", "history": [], "files": {}}
+    monkeypatch.setitem(printer_manager.printers, "test", printer)
+    already_said, asked = [], time.time()
+    monkeypatch.setattr(transfer, "on_printer", lambda *_: already_said.append("acks" in printer))  # called while storing
+    printer_manager._on_response("test", {"Data": {"Cmd": printer_manager.CMD["TASK_DETAILS"], "Data": {
+        "Ack": 0, "HistoryDetailList": [{"TaskName": "/local/castle.goo", "BeginTime": 1, "EndTime": 2, "TaskStatus": 1}]}}})
+    assert already_said and not any(already_said)
+    assert printer_manager.answer_to("test", "TASK_DETAILS", asked) and printer["history"][0]["name"] == "castle.goo"

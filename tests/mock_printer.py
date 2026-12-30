@@ -77,7 +77,6 @@ class MockPrinter:
         self.commands: list[tuple[int, dict]] = []
         self.fetched: list[str] = []        # what was asked of its web server
         self.connections: set[int] = set()  # over which uploads arrived
-        self.history: dict[str, dict] = {}
         self.reset()
         self._uploads: dict[str, bytearray] = {}
         self._clients: list[Server] = []
@@ -97,6 +96,7 @@ class MockPrinter:
         self.shares = True          # whether the web server hands out files
         self.busy_after = 0.6       # seconds it refuses to print after an upload
         self.started: list[str] = []  # the prints it really began
+        self.history: dict[str, dict] = {}
         self.filming, self.film_used, self.devices = 0, 21400, {
             "TempSensorStatusOfUVLED": 1, "LCDStatus": 1, "SgStatus": 1, "ZMotorStatus": 1,
             "RotateMotorStatus": 0, "RelaseFilmState": 1, "XMotorStatus": 0}
@@ -222,7 +222,7 @@ class MockPrinter:
         elif cmd == 320:
             reply["HistoryData"] = list(self.history)
         elif cmd == 321:
-            reply["HistoryDetailList"] = [{"TaskId": i, **self.history[i]} for i in data["Id"]]
+            reply["HistoryDetailList"] = [{"TaskId": i, **self.history[i]} for i in data["Id"] if i in self.history]
         elif cmd == 386:
             reply["Ack"] = self.camera_answer if data["Enable"] else 0
             reply["VideoUrl"] = f"rtsp://{self.host}:554/video"

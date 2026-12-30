@@ -205,8 +205,8 @@ def api_get_printer_history(printer_id):
         return make_error("NOT_FOUND", "Printer not found", 404)
     asked = time.time()
     # The printer first names its past prints, then describes them.
-    if get_printer_history(printer_id) and answer_to(printer_id, "TASK_HISTORY", asked):
-        answer_to(printer_id, "TASK_DETAILS", asked)
+    if get_printer_history(printer_id) and (named := answer_to(printer_id, "TASK_HISTORY", asked)):
+        answer_to(printer_id, "TASK_DETAILS", named["at"])
     return make_success(printers[printer_id].get("history") or [])
 
 

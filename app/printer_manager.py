@@ -630,14 +630,21 @@ def _on_attributes(pid: str, packet: Dict[str, Any]):
 
 def _on_response(pid: str, packet: Dict[str, Any]):
     """Process printer response messages."""
+    arrived = time.time()
     cmd_data = packet.get("Data", {})
     cmd = cmd_data.get("Cmd")
     response_data = cmd_data.get("Data", {})
-    
-    with printer_lock:
-        printers[pid].setdefault("acks", {})[str(cmd)] = {
-            "ack": response_data.get("Ack"), "at": time.time(), "video": response_data.get("VideoUrl")}
+    try:
+        _keep_response(pid, cmd, response_data)
+    finally:
+        # Only now: whoever waits for this reply reads what is in it right away.
+        with printer_lock:
+            printers[pid].setdefault("acks", {})[str(cmd)] = {
+                "ack": response_data.get("Ack"), "at": arrived, "video": response_data.get("VideoUrl")}
 
+
+def _keep_response(pid: str, cmd: int, response_data: Dict[str, Any]):
+    """Remember what the printer answered and pass it on to the pages."""
     if cmd == CMD["TASK_HISTORY"]:
         # The specification does not say which end is the newest, so take both.
         tasks = response_data.get("HistoryData") or []
