@@ -2,6 +2,8 @@
 import socket
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +25,42 @@ def test_the_command_line_works_with_the_installed_packages(tmp_path, arguments)
 def test_the_server_starts_without_naming_a_command(tmp_path):
     # A wrong port stops it before it opens anything.
     assert b"main.py run" in main(tmp_path, "--port", "none").stderr
+
+
+def test_messages_from_other_threads_arrive_at_once():
+    """Printers and uploads report from their own threads. On Linux, nobody saw it until the next request came in."""
+    import socketio
+    from flask import Flask
+    from app.live import LiveSocketIO
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    app, live = Flask("messages"), LiveSocketIO()
+
+    def serve():
+        live.init_app(app, async_mode="gevent")
+        live.run(app, host="127.0.0.1", port=port)
+
+    threading.Thread(target=serve, daemon=True).start()
+    arrived = []
+    page = socketio.Client()
+    page.on("upload", lambda message: arrived.append((message["progress"], time.time() - message["sent"])))
+    for attempt in range(50):
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                break
+        time.sleep(0.1)
+    page.connect(f"http://127.0.0.1:{port}", transports=["websocket"])
+    message = {}
+    for progress in range(5):
+        time.sleep(0.5)  # long enough for the server to doze off
+        message.update(progress=progress, sent=time.time())
+        live.emit("upload", message)
+    message["progress"] = "changed later"
+    time.sleep(1.5)
+    page.disconnect()
+    assert [progress for progress, _ in arrived] == [0, 1, 2, 3, 4]
+    assert max(late for _, late in arrived) < 1
 
 
 def test_printers_are_looked_for_on_every_connected_network(monkeypatch):

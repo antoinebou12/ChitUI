@@ -8,15 +8,16 @@ import uuid
 from datetime import datetime
 
 from flask import Flask, current_app
-from flask_socketio import SocketIO
 from flask_login import LoginManager
 from flask_migrate import Migrate
 from flask_swagger_ui import get_swaggerui_blueprint
 from loguru import logger
 from apscheduler.schedulers.background import BackgroundScheduler
 
+from app.live import LiveSocketIO
+
 # Initialize extensions
-socketio = SocketIO()
+socketio = LiveSocketIO()
 login_manager = LoginManager()
 migrate = Migrate()
 sched = BackgroundScheduler()
