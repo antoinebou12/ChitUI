@@ -82,7 +82,6 @@ function refresh() {
 /** Fetch what ChitUI knows about files. With a folder it first looks into the ones there. */
 async function recall(folder = null) {
   const id = current;
-  const before = Object.keys(known).length;
   const query = folder ? `?folder=${encodeURIComponent(folder)}` : '';
   const found = await api(`/printers/${encodeURIComponent(id)}/previews${query}`).catch(() => null);
   if (!found || id !== current || !printers[id]) return;
@@ -90,18 +89,27 @@ async function recall(folder = null) {
   drawFiles();
   drawHistory();
   drawJob(printers[id]);
-  if (folder && Object.keys(known).length > before) look();  // it looks at a few at a time
 }
 
 /** Files sent from other programs have a preview too, but it has to be read from the printer. */
 async function look() {
-  const p = printers[current];
-  if (looking || !p || !online(p)) return;
-  const unseen = (p.files?.[place] ?? []).some((f) => f.type !== 0 && /\.goo$/i.test(nameOf(f)) && !(baseName(nameOf(f)) in known))
-    || (p.history ?? []).some((t) => t.picture && !(t.name in known));
-  if (!unseen) return;
+  if (looking) return;
   looking = true;
-  try { await recall(place); } finally { looking = false; }
+  try {
+    for (let before; unread() && before !== JSON.stringify(known);) {  // ChitUI reads a few at a time
+      before = JSON.stringify(known);
+      await recall(place);
+    }
+  } finally { looking = false; }
+}
+
+/** Whether there is a file or a past print here that ChitUI has not read yet. */
+function unread() {
+  const p = printers[current];
+  if (!p || !online(p)) return false;
+  const facts = (f) => known[baseName(nameOf(f))] ?? {};
+  return (p.files?.[place] ?? []).some((f) => f.type !== 0 && /\.goo$/i.test(nameOf(f)) && !facts(f).read && !facts(f).layers)
+    || (p.history ?? []).some((t) => t.picture && !known[t.name]?.picture);
 }
 
 const baseName = (path) => path.split('/').pop();
@@ -263,7 +271,7 @@ function fileRow(file) {
 function drawHistory() {
   const box = $('#history');
   const past = printers[current].history;
-  if (!box || unchanged(box, past, Object.keys(known))) return;
+  if (!box || unchanged(box, past, known)) return;
   if (!past?.length) { box.replaceChildren(); return; }
   const total = past.filter((t) => t.result === 'finished').length;
   box.replaceChildren(el('header', {}, el('h2', {}, 'Past prints'), el('span', { class: 'hint' }, `${total} of the last ${past.length} finished`)),

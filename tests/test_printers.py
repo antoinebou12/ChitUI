@@ -414,6 +414,30 @@ def test_files_from_other_programs(connected, printer, shot):
     assert set(printer.fetched) == {"/media/mmcblk0p3/dragon.goo", "/media/mmcblk0p3/minis/knight.goo"}
 
 
+def test_files_printed_before_keep_their_details(connected, printer):
+    """The history brings a picture of them. That must neither replace what the file says nor stop ChitUI reading it."""
+    def printed(name):
+        return {"TaskName": f"/local/{name}", "BeginTime": 1790000000, "EndTime": 1790007200, "TaskStatus": 1,
+                "Thumbnail": f"http://{HOST}:3030/thumbnail/{name}.bmp"}
+    printer.history = {"task-1": printed("early.goo")}
+    connected.reload()
+    expect(connected.locator("#history img.preview")).to_have_count(1)
+    printer.files = {"early.goo": sliced_by_another_program(640), "both.goo": sliced_by_another_program(641), "odd.goo": b"not readable"}
+    printer.history |= {"task-2": printed("both.goo"), "task-3": printed("odd.goo")}
+    connected.reload()
+    for _ in range(2):
+        expect(connected.locator("#files li", has_text="early.goo")).to_contain_text("640 layers")
+        expect(connected.locator("#files li", has_text="both.goo")).to_contain_text("641 layers")
+        expect(connected.locator("#files li", has_text="odd.goo").locator("img.preview")).to_have_count(1)
+        connected.reload()
+
+
+def test_a_folder_full_of_files_is_read_to_the_end(connected, printer):
+    printer.files = {f"part{n}.goo": sliced_by_another_program(700 + n) for n in range(30)}  # more than are read at once
+    connected.reload()
+    expect(connected.locator("#files li", has_text=re.compile(r"7\d\d layers"))).to_have_count(30)
+
+
 def test_only_sliced_files_are_fetched():
     """The printer's web server would also hand out its Wi-Fi password."""
     saturn = {"ip": "192.168.1.9"}

@@ -195,7 +195,8 @@ def learn(pid: str, folder: str, previews: Previews) -> dict[str, dict]:
                 t["printer_id"] == pid and t["status"] in ("uploading", "checking") for t in list(upload_progress.values())):
             return known
         with requests.Session() as http:
-            wanted = [n for n, f in _names(printer, folder).items() if f.get("type") != 0 and n.lower().endswith(".goo") and n not in known]
+            wanted = [n for n, f in _names(printer, folder).items() if f.get("type") != 0 and n.lower().endswith(".goo")
+                      and not known.get(n, {}).get("read") and "layers" not in known.get(n, {})]  # only a picture is not enough
             for name in wanted[:LEARN_AT_ONCE]:
                 try:
                     head = _fetch(http, printer, f"{folder}/{name}", HEADER_SIZE)
@@ -211,7 +212,8 @@ def learn(pid: str, folder: str, previews: Previews) -> dict[str, dict]:
                 except GooError as exc:
                     logger.info(f"No preview for {name}: {exc}")
                     previews.keep(name, None)
-            for task in [t for t in printer.get("history") or [] if t.get("picture") and t["name"] not in known][:LEARN_AT_ONCE]:
+            known = previews.all()
+            for task in [t for t in printer.get("history") or [] if t.get("picture") and not known.get(t["name"], {}).get("picture")][:LEARN_AT_ONCE]:
                 try:
                     reply = http.get(task["picture"], timeout=(10, 20), stream=True, allow_redirects=False)
                     reply.raise_for_status()

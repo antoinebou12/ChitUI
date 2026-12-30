@@ -46,16 +46,20 @@ class Previews:
             self._path(name).with_suffix(suffix).unlink(missing_ok=True)
 
     def keep(self, name: str, goo: GooHead | None) -> None:
-        """Remember a file. None means it was looked at and has nothing to show."""
+        """Remember a file. None means it was read and has nothing to show."""
         facts = {"layers": goo.layers, "layer_height": round(goo.layer_height, 3), "print_time": goo.print_time,
                  "resin_ml": round(goo.volume_mm3 / 1000, 1)} if goo else {}
-        self._write(name, facts, goo.preview() if goo else None)
+        self._write(name, {**facts, "read": True}, goo.preview() if goo else None)
 
     def keep_picture(self, name: str, data: bytes) -> None:
-        """Remember only what a file looks like. Raises OSError if the data is not a picture."""
+        """Remember what a file looks like, and nothing else about it. Raises OSError if the data is not a picture."""
+        try:
+            facts = json.loads(self._path(name).with_suffix(".json").read_text("utf-8"))
+        except (OSError, ValueError):
+            facts = {}
         with Image.open(io.BytesIO(data)) as picture:
             picture.thumbnail((400, 400))
-            self._write(name, {}, picture.convert("RGB"))
+            self._write(name, facts, picture.convert("RGB"))
 
     def _write(self, name: str, facts: dict, picture: Image.Image | None) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -63,7 +67,7 @@ class Previews:
         path.with_suffix(".png").unlink(missing_ok=True)
         if picture and any(low != high for low, high in picture.getextrema()):  # some slicers leave it empty
             picture.save(path.with_suffix(".png"))
-        path.with_suffix(".json").write_text(json.dumps({"name": name, **facts}), "utf-8")
+        path.with_suffix(".json").write_text(json.dumps({**facts, "name": name}), "utf-8")
         for old in sorted(self.root.glob("*.json"), key=lambda f: f.stat().st_mtime)[:-KEEP]:
             old.with_suffix(".png").unlink(missing_ok=True)
             old.unlink(missing_ok=True)
