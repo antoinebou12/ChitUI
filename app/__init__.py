@@ -29,10 +29,11 @@ websockets = {}
 upload_progress = {}
 
 from app.models import JobStatus, db, User, PrintJob, SystemSetting
-from app.printer_manager import reconnect_printers, start_print  # needed for scheduler
+from app.printer_manager import reconnect_printers, start_log, start_print  # needed for scheduler
 
 def create_app(config=None):
     """Create and configure the Flask application."""
+    start_log()
     base = os.path.abspath(os.path.dirname(__file__))
     app = Flask(
         __name__,

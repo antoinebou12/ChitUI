@@ -30,16 +30,21 @@ from app import known_printers, notify, printers, websockets, upload_progress
 from app.constants import (CAMERA_ENABLED_MODELS, CMD, MACHINE_STATUS, PARTS, PRINT_CAUSE, PRINT_STATUS,
                            PRINTER_ICONS, START_REFUSED, TASK_STATUS)
 
-# Configure logging
 import logging
-logging.basicConfig(
-    level=logging.DEBUG,
-    format='%(asctime)s | %(levelname)-8s | %(message)s',
-    handlers=[
-        logging.FileHandler('printer_debug.log'),
-        logging.StreamHandler()
-    ]
-)
+
+
+def start_log() -> None:
+    """For the server only: commands that use a part of ChitUI should not leave a log file behind."""
+    logging.basicConfig(
+        level=logging.DEBUG,
+        format='%(asctime)s | %(levelname)-8s | %(message)s',
+        handlers=[
+            logging.FileHandler('printer_debug.log'),
+            logging.StreamHandler()
+        ]
+    )
+
+
 # It would report every attempt to reach a printer that is off: 40,000 lines a day. _ws_error does it once.
 logging.getLogger("websocket").setLevel(logging.CRITICAL)
 

@@ -1,1 +1,1 @@
-__init__.py
+"""Slicing from the command line."""

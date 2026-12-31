@@ -251,6 +251,11 @@ Tencent's licence does not cover use in the European Union, the United Kingdom o
 **Slice** writes `.goo` files for Elegoo Saturn, Mars and Jupiter printers. Take the exposure times from your resin's data
 sheet, and look through the layers before you print.
 
+It also works without the web page. `--help` lists the printers and the other settings:
+```bash
+python app/slicer/goo_format.py model.stl -o model.goo --printer saturn4ultra
+```
+
 ## 🤖 AI assistants (MCP)
 
 ChitUI is also an [MCP](https://modelcontextprotocol.io) server. An assistant can find or make models, prepare and slice them,

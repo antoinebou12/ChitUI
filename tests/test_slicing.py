@@ -1,11 +1,15 @@
 """The slicer checked against shapes whose exact cross-sections are known."""
 import struct
+import subprocess
+import sys
 
 import numpy as np
 import pytest
 import trimesh
 from PIL import Image
+from typer.testing import CliRunner
 
+from app.slicer import goo_format
 from app.studio import mesh as meshes
 from app.studio.goo import (HEADER_SIZE, GooError, GooReader, PrintSettings, decode_runs,
                             encode_runs)
@@ -216,3 +220,33 @@ def test_analysis_flags_open_surfaces():
 def test_thumbnail_draws_the_model():
     picture = np.asarray(meshes.thumbnail(box((10, 10, 10)), size=120))
     assert (picture != (29, 36, 48)).any(axis=2).mean() > 0.2
+
+
+def test_converter_starts_as_a_file(tmp_path):
+    box((20, 10, 2), at=(70, 40, 25)).export(tmp_path / "part.stl")  # neither centred nor on the plate
+    done = subprocess.run([sys.executable, goo_format.__file__, "part.stl", "-o", "part.goo", "--exp", "2.2"],
+                          cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert done.returncode == 0, done.stderr
+    goo = GooReader(tmp_path / "part.goo")
+    assert (goo.layers, goo.width_px, goo.height_px, goo.mirror_x) == (40, 11520, 5120, True)
+    assert goo.exposure == pytest.approx(2.2) and np.asarray(goo.preview()).any()
+    for layer in (0, 39):
+        _, left, right, _ = goo.layer_spans(layer)
+        assert (right - left).sum() * (218.88 / 11520) * (122.88 / 5120) == pytest.approx(200, rel=0.01)
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["part.goo", "part.stl"]  # no log file
+
+
+def test_converter_options(tmp_path):
+    model, output = tmp_path / "deep.stl", tmp_path / "deep.goo"
+    box((10, 130, 2)).export(model)
+
+    def convert(*options):
+        return CliRunner().invoke(goo_format.app, [str(model), "-o", str(output), *options])
+
+    refused = convert()
+    assert refused.exit_code == 1 and "does not fit" in refused.stdout and not output.exists()
+    assert convert("--turn", "90", "--printer", "saturn4ultra16k").exit_code == 0
+    assert GooReader(output).width_px == 15120
+    assert convert("--turn", "90", "--x-res", "2000", "--y-res", "1000", "--x-mm", "200", "--y-mm", "100").exit_code == 0
+    goo = GooReader(output)
+    assert (goo.width_px, goo.height_px, goo.width_mm, goo.depth_mm) == (2000, 1000, 200, 100)
